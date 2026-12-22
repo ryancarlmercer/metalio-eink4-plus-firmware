@@ -1,0 +1,384 @@
+/*
+ * Board: buttons, touch, battery gauge, RTC and time zone, SD card and settings file, read-only access to
+ * stock's settings, light sleep, and one input-event loop for all of it. Addresses and pins are in
+ * docs/HARDWARE.md; most come from stock's main/boards/metalio-e-ink4-plus/config.h.
+ */
+#include <sys/time.h>
+#include <time.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include "esp_sleep.h"
+#include "nvs_flash.h"
+#include "nvs.h"
+
+#define BTN_UP     (1 << 0)            /* TCA P10, VOL+ */
+#define BTN_DOWN   (1 << 1)            /* TCA P11, VOL- */
+#define BTN_SELECT (1 << 7)            /* TCA P17, POWER */
+#define BTN_ALL    (BTN_UP | BTN_DOWN | BTN_SELECT)
+
+#define PIN_TCA_INT    2               /* TCA9555 INT, low while an input differs from its last read */
+#define PIN_TOUCH_INT  5               /* FT6336U INT, low while touched */
+#define TOUCH_ADDR     0x38
+#define GAUGE_ADDR     0x55            /* BQ27220 */
+#define RTC_ADDR       0x51            /* PCF8563, holds UTC (stock does the same) */
+
+static i2c_master_dev_handle_t s_touch, s_gauge, s_rtc;
+static bool s_touch_ok, s_gauge_ok, s_rtc_ok;
+
+static esp_err_t reg_read_n(i2c_master_dev_handle_t d, uint8_t r, uint8_t *v, size_t n)
+{
+    return i2c_master_transmit_receive(d, &r, 1, v, n, 50);
+}
+static esp_err_t board_add(uint8_t addr, i2c_master_dev_handle_t *out, bool *ok)
+{
+    *ok = false;
+    if (i2c_master_probe(s_bus, addr, 30) != ESP_OK) return ESP_ERR_NOT_FOUND;
+    i2c_device_config_t dc = { .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = addr, .scl_speed_hz = 100000 };
+    esp_err_t err = i2c_master_bus_add_device(s_bus, &dc, out);
+    *ok = err == ESP_OK;
+    return err;
+}
+
+/* ---------------- buttons ---------------- */
+static uint8_t s_btn_idle;
+static uint8_t btn_read_raw(bool *ok)
+{
+    uint8_t v = 0;
+    *ok = reg_read(s_tca, 0x01, &v) == ESP_OK;
+    return v;
+}
+/* returns a newly pressed button (debounced: two equal reads 20 ms apart), or 0 */
+static uint8_t btn_poll(void)
+{
+    static uint8_t last_raw, held;
+    bool ok1, ok2;
+    uint8_t a = btn_read_raw(&ok1);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    uint8_t b = btn_read_raw(&ok2);
+    if (!ok1 || !ok2 || a != b) return 0;
+    if (a != last_raw) { ESP_LOGI(TAG, "TCA port1 raw 0x%02x -> 0x%02x", last_raw, a); last_raw = a; }
+    uint8_t pressed = (uint8_t)((a ^ s_btn_idle) & BTN_ALL);
+    uint8_t fresh = (uint8_t)(pressed & ~held);
+    held = pressed;
+    if (fresh & BTN_SELECT) return BTN_SELECT;
+    if (fresh & BTN_UP) return BTN_UP;
+    if (fresh & BTN_DOWN) return BTN_DOWN;
+    return 0;
+}
+
+/* ---------------- touch (FT6336U) ----------------
+ * Registers from 0x02: touch count, then XH (event in bits 7-6), XL, YH, YL. Coordinates are portrait screen
+ * pixels. Below the screen the cover glass has three printed keys that report y ~1600 (stock config.h:
+ * TOUCH_VK_Y 1600, HOME x 100, PREV x 200, NEXT x 300). */
+enum { TOUCH_NONE, TOUCH_DOWN, TOUCH_UP };
+static int touch_read(int *x, int *y)
+{
+    uint8_t b[5];
+    if (!s_touch_ok || reg_read_n(s_touch, 0x02, b, 5) != ESP_OK) return TOUCH_NONE;
+    const int n = b[0] & 0x0F;
+    if (n == 0 || n > 2) return TOUCH_UP;
+    *x = ((b[1] & 0x0F) << 8) | b[2];
+    *y = ((b[3] & 0x0F) << 8) | b[4];
+    return ((b[1] >> 6) & 3) == 1 ? TOUCH_UP : TOUCH_DOWN;
+}
+
+/* ---------------- battery (BQ27220) ---------------- */
+typedef struct { bool ok; int soc, mv, ma; } battery_t;
+static battery_t battery_read(void)
+{
+    battery_t bt = { 0 };
+    uint8_t v[2];
+    if (!s_gauge_ok) return bt;
+    if (reg_read_n(s_gauge, 0x2C, v, 2) != ESP_OK) return bt;
+    bt.soc = v[0] | v[1] << 8;
+    if (reg_read_n(s_gauge, 0x08, v, 2) == ESP_OK) bt.mv = v[0] | v[1] << 8;
+    if (reg_read_n(s_gauge, 0x0C, v, 2) == ESP_OK) bt.ma = (int16_t)(v[0] | v[1] << 8);
+    bt.ok = bt.soc <= 100;
+    return bt;
+}
+
+/* ---------------- RTC (PCF8563, UTC) and time zone ---------------- */
+static int bcd(uint8_t v) { return (v >> 4) * 10 + (v & 15); }
+static uint8_t tobcd(int v) { return (uint8_t)((v / 10) << 4 | v % 10); }
+static bool s_time_valid;
+
+static bool rtc_load_system_time(void)
+{
+    uint8_t r[7];
+    if (!s_rtc_ok || reg_read_n(s_rtc, 0x02, r, 7) != ESP_OK) return false;
+    if (r[0] & 0x80) { ESP_LOGW(TAG, "RTC: clock integrity flag set, time not trusted"); return false; }
+    struct tm t = { .tm_sec = bcd(r[0] & 0x7F), .tm_min = bcd(r[1] & 0x7F), .tm_hour = bcd(r[2] & 0x3F),
+                    .tm_mday = bcd(r[3] & 0x3F), .tm_mon = bcd(r[5] & 0x1F) - 1, .tm_year = 100 + bcd(r[6]) };
+    if (t.tm_mon < 0 || t.tm_mon > 11 || t.tm_mday < 1 || t.tm_hour > 23 || t.tm_min > 59 || t.tm_sec > 59) return false;
+    /* UTC -> epoch without touching TZ */
+    int y = t.tm_year + 1900, m = t.tm_mon + 1;
+    if (m <= 2) { y--; m += 12; }
+    const int64_t days = 365LL * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + t.tm_mday - 719469;
+    struct timeval tv = { .tv_sec = (time_t)(days * 86400 + t.tm_hour * 3600 + t.tm_min * 60 + t.tm_sec) };
+    settimeofday(&tv, NULL);
+    ESP_LOGI(TAG, "RTC: %04d-%02d-%02d %02d:%02d:%02d UTC", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+    return true;
+}
+static void rtc_store_system_time(void)
+{
+    time_t now = time(NULL);
+    struct tm u;
+    gmtime_r(&now, &u);
+    uint8_t b[8] = { 0x02, tobcd(u.tm_sec), tobcd(u.tm_min), tobcd(u.tm_hour), tobcd(u.tm_mday), (uint8_t)u.tm_wday,
+                     tobcd(u.tm_mon + 1), tobcd(u.tm_year % 100) };
+    if (s_rtc_ok && i2c_master_transmit(s_rtc, b, sizeof(b), 50) == ESP_OK) ESP_LOGI(TAG, "RTC <- system time (UTC)");
+}
+
+/* ---------------- stock's settings, read-only ----------------
+ * nvs belongs to stock and is never written: it's opened through a copy of the partition entry marked
+ * read-only, so both the NVS library and the partition layer refuse any write. Wi-Fi and PHY data storage in
+ * NVS are disabled in sdkconfig.defaults for the same reason. */
+static bool s_stock_nvs_ok;
+static bool stock_nvs_open(void)
+{
+    static esp_partition_t ro;
+    static bool tried;
+    if (tried) return s_stock_nvs_ok;
+    tried = true;
+    const esp_partition_t *p = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_NVS, "nvs");
+    if (!p) return false;
+    ro = *p;
+    ro.readonly = true;
+    esp_err_t err = nvs_flash_init_partition_ptr(&ro);
+    ESP_LOGI(TAG, "stock settings (read-only): %s", esp_err_to_name(err));
+    s_stock_nvs_ok = err == ESP_OK;
+    return s_stock_nvs_ok;
+}
+static bool stock_nvs_i32(const char *ns, const char *key, int32_t *v)
+{
+    nvs_handle_t h;
+    if (!stock_nvs_open() || nvs_open_from_partition("nvs", ns, NVS_READONLY, &h) != ESP_OK) return false;
+    esp_err_t err = nvs_get_i32(h, key, v);
+    nvs_close(h);
+    return err == ESP_OK;
+}
+
+/* ---------------- SD card and the settings file ---------------- */
+#define SD_MOUNT     "/sdcard"
+#define CUSTOM_DIR   SD_MOUNT "/custom"
+#define CONFIG_PATH  CUSTOM_DIR "/config.txt"
+#define BOOKS_DIR    SD_MOUNT "/books"
+static sdmmc_card_t *s_card;
+
+static esp_err_t sd_mount(void)
+{
+    if (s_card) return ESP_OK;
+    sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+    sdmmc_slot_config_t slot = SDMMC_SLOT_CONFIG_DEFAULT();
+    slot.clk = GPIO_NUM_24; slot.cmd = GPIO_NUM_25;
+    slot.d0 = GPIO_NUM_20; slot.d1 = GPIO_NUM_21; slot.d2 = GPIO_NUM_22; slot.d3 = GPIO_NUM_23;
+    slot.width = 4;
+    slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
+    esp_vfs_fat_sdmmc_mount_config_t mc = { .format_if_mount_failed = false, .max_files = 4, .allocation_unit_size = 16 * 1024 };
+    hw_wdt_feed();
+    esp_err_t err = esp_vfs_fat_sdmmc_mount(SD_MOUNT, &host, &slot, &mc, &s_card);
+    hw_wdt_feed();
+    if (err != ESP_OK) { ESP_LOGE(TAG, "SD mount failed: %s", esp_err_to_name(err)); s_card = NULL; }
+    return err;
+}
+static void sd_unmount(void)
+{
+    if (!s_card) return;
+    esp_vfs_fat_sdcard_unmount(SD_MOUNT, s_card);
+    s_card = NULL;
+}
+
+/* config.txt: "key = value" lines, '#' starts a comment */
+#define CFG_MAX 16
+static struct { char key[16]; char val[200]; } s_cfg[CFG_MAX];
+static int s_cfg_n;
+static const char *cfg_get(const char *key, const char *def)
+{
+    for (int i = 0; i < s_cfg_n; i++) if (!strcmp(s_cfg[i].key, key)) return s_cfg[i].val;
+    return def;
+}
+static int cfg_int(const char *key, int def) { const char *v = cfg_get(key, NULL); return v && *v ? atoi(v) : def; }
+static const char s_cfg_template[] =
+    "# Settings for the custom firmware. Lines are \"key = value\"; '#' starts a comment.\n"
+    "#\n"
+    "# Time zone as a POSIX TZ string. Without it, stock's UTC offset is used (no daylight saving).\n"
+    "#   US Eastern:  EST5EDT,M3.2.0,M11.1.0     US Central:  CST6CDT,M3.2.0,M11.1.0\n"
+    "#   US Mountain: MST7MDT,M3.2.0,M11.1.0     US Pacific:  PST8PDT,M3.2.0,M11.1.0\n"
+    "#   UK: GMT0BST,M3.5.0/1,M10.5.0            Central Europe: CET-1CEST,M3.5.0,M10.5.0/3\n"
+    "# tz = EST5EDT,M3.2.0,M11.1.0\n"
+    "#\n"
+    "# 24-hour clock (1) or 12-hour (0)\n"
+    "clock24 = 1\n"
+    "#\n"
+    "# Dashboard weather (Open-Meteo, no account needed): your latitude and longitude, and c or f\n"
+    "# lat = 51.50\n"
+    "# lon = -0.12\n"
+    "units = c\n"
+    "#\n"
+    "# Dashboard calendar: a private iCal (.ics) address, e.g. Google Calendar > Settings > your calendar >\n"
+    "# \"Secret address in iCal format\". Keep this file private: anyone with the address can read the calendar.\n"
+    "# ics = https://calendar.google.com/calendar/ical/.../basic.ics\n"
+    "#\n"
+    "# Minutes between dashboard refreshes\n"
+    "refresh = 30\n"
+    "#\n"
+    "# Reader: page turns between full refreshes, and seconds without input before the device sleeps\n"
+    "full_every = 8\n"
+    "sleep_after = 60\n";
+
+static void cfg_load(void)
+{
+    s_cfg_n = 0;
+    if (sd_mount() != ESP_OK) return;
+    mkdir(CUSTOM_DIR, 0775);
+    FILE *f = fopen(CONFIG_PATH, "r");
+    if (!f) {
+        f = fopen(CONFIG_PATH, "w");
+        if (f) { fputs(s_cfg_template, f); fclose(f); ESP_LOGW(TAG, "wrote a settings template to %s", CONFIG_PATH); }
+        f = fopen(CONFIG_PATH, "r");
+        if (!f) return;
+    }
+    char line[256];
+    while (fgets(line, sizeof(line), f) && s_cfg_n < CFG_MAX) {
+        char *h = strchr(line, '#'); if (h) *h = 0;
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = 0;
+        char *k = line, *v = eq + 1;
+        while (*k == ' ' || *k == '\t') k++;
+        while (*v == ' ' || *v == '\t') v++;
+        for (char *e = k + strlen(k); e > k && (e[-1] == ' ' || e[-1] == '\t'); ) *--e = 0;
+        for (char *e = v + strlen(v); e > v && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n'); ) *--e = 0;
+        if (!*k) continue;
+        strlcpy(s_cfg[s_cfg_n].key, k, sizeof(s_cfg[0].key));
+        strlcpy(s_cfg[s_cfg_n].val, v, sizeof(s_cfg[0].val));
+        s_cfg_n++;
+    }
+    fclose(f);
+    ESP_LOGI(TAG, "settings: %d entries from %s", s_cfg_n, CONFIG_PATH);
+}
+
+static void time_zone_setup(void)
+{
+    const char *tz = cfg_get("tz", NULL);
+    char buf[32];
+    int32_t off;
+    if (!tz || !*tz) {
+        if (stock_nvs_i32("clock", "offset", &off) && off > -14 * 3600 && off < 15 * 3600) {
+            const int a = off < 0 ? -off : off;
+            snprintf(buf, sizeof(buf), "UTC%c%d:%02d", off < 0 ? '+' : '-', a / 3600, a / 60 % 60);   /* POSIX sign is reversed */
+            tz = buf;
+        } else tz = "UTC0";
+    }
+    setenv("TZ", tz, 1);
+    tzset();
+    ESP_LOGI(TAG, "time zone: %s", tz);
+}
+
+/* ---------------- light sleep ----------------
+ * RAM, the framebuffer and the picture on the panel all survive (the panel needs no power to hold it).
+ * Wakes on a button (any TCA input change pulls GPIO2 low), a touch (GPIO5 low) or the timer. */
+typedef enum { WAKE_TIMER, WAKE_INPUT, WAKE_NONE } wake_t;
+static wake_t board_sleep(int64_t max_us)
+{
+    uint8_t v;
+    reg_read(s_tca, 0x00, &v);                              /* reading both input ports re-arms the TCA INT line */
+    reg_read(s_tca, 0x01, &v);
+    for (int i = 0; i < 10 && !gpio_get_level(PIN_TCA_INT); i++) { vTaskDelay(pdMS_TO_TICKS(10)); reg_read(s_tca, 0x00, &v); reg_read(s_tca, 0x01, &v); }
+    if (!gpio_get_level(PIN_TCA_INT) || (s_touch_ok && !gpio_get_level(PIN_TOUCH_INT))) return WAKE_INPUT;
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
+    gpio_wakeup_enable(PIN_TCA_INT, GPIO_INTR_LOW_LEVEL);
+    if (s_touch_ok) gpio_wakeup_enable(PIN_TOUCH_INT, GPIO_INTR_LOW_LEVEL);
+    esp_sleep_enable_gpio_wakeup();
+    if (max_us > 0) esp_sleep_enable_timer_wakeup(max_us);
+    ESP_LOGI(TAG, "sleep (%lld s max)", max_us / 1000000);
+    fflush(stdout);
+    hw_wdt_stop();
+    const int64_t t0 = esp_timer_get_time();
+    esp_err_t err = esp_light_sleep_start();
+    hw_wdt_start(4000);
+    gpio_wakeup_disable(PIN_TCA_INT);
+    if (s_touch_ok) gpio_wakeup_disable(PIN_TOUCH_INT);
+    const uint32_t causes = esp_sleep_get_wakeup_causes();
+    const wake_t w = err != ESP_OK ? WAKE_NONE : (causes & BIT(ESP_SLEEP_WAKEUP_TIMER)) && !(causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) ? WAKE_TIMER : WAKE_INPUT;
+    ESP_LOGI(TAG, "woke after %lld ms: %s (causes 0x%lx)", (esp_timer_get_time() - t0) / 1000,
+             err != ESP_OK ? esp_err_to_name(err) : w == WAKE_TIMER ? "timer" : "input", (unsigned long)causes);
+    return w;
+}
+
+/* ---------------- input events ---------------- */
+typedef enum { EV_NONE, EV_UP, EV_DOWN, EV_SELECT, EV_TAP, EV_SWIPE_L, EV_SWIPE_R, EV_HOME, EV_PREV, EV_NEXT, EV_TIMER } ev_type_t;
+typedef struct { ev_type_t type; int x, y; } event_t;
+
+static int s_sleep_after_s = 60;
+static int64_t s_last_input_us;
+
+static event_t touch_poll(void)
+{
+    static bool down;
+    static int x0, y0, x1, y1;
+    event_t e = { EV_NONE, 0, 0 };
+    if (!s_touch_ok) return e;
+    if (gpio_get_level(PIN_TOUCH_INT) && !down) return e;
+    int x, y;
+    const int t = touch_read(&x, &y);
+    if (t == TOUCH_DOWN) {
+        if (!down) { down = true; x0 = x; y0 = y; }
+        x1 = x; y1 = y;
+    } else if (t == TOUCH_UP && down) {
+        down = false;
+        const int dx = x1 - x0, dy = y1 - y0;
+        ESP_LOGI(TAG, "touch (%d,%d) -> (%d,%d)", x0, y0, x1, y1);
+        if (y0 >= SCR_H + 100) {                            /* printed keys below the screen */
+            e.type = x0 < 150 ? EV_HOME : x0 < 250 ? EV_PREV : EV_NEXT;
+        } else if (dx > 120 && abs(dy) < dx) e.type = EV_SWIPE_R;
+        else if (-dx > 120 && abs(dy) < -dx) e.type = EV_SWIPE_L;
+        else { e.type = EV_TAP; e.x = x0; e.y = y0 < SCR_H ? y0 : SCR_H - 1; }
+    }
+    return e;
+}
+/* Waits for input up to timeout_ms (-1 = forever). After sleep_after seconds without input the device
+ * light-sleeps; a timer wake past the timeout returns EV_TIMER. */
+static event_t wait_event(int timeout_ms)
+{
+    const int64_t deadline = timeout_ms < 0 ? INT64_MAX : esp_timer_get_time() + (int64_t)timeout_ms * 1000;
+    for (;;) {
+        hw_wdt_feed();
+        event_t e = touch_poll();
+        if (e.type == EV_NONE) {
+            const uint8_t b = btn_poll();
+            e.type = b == BTN_UP ? EV_UP : b == BTN_DOWN ? EV_DOWN : b == BTN_SELECT ? EV_SELECT : EV_NONE;
+        }
+        const int64_t now = esp_timer_get_time();
+        if (e.type != EV_NONE) { s_last_input_us = now; return e; }
+        if (now >= deadline) return (event_t){ EV_TIMER, 0, 0 };
+        if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000) {
+            const int64_t left = deadline == INT64_MAX ? 0 : deadline - now;
+            const wake_t w = board_sleep(left);
+            if (w == WAKE_NONE) { ESP_LOGE(TAG, "light sleep failed: staying awake"); s_sleep_after_s = 0; }
+            if (w == WAKE_TIMER && esp_timer_get_time() >= deadline - 50000) return (event_t){ EV_TIMER, 0, 0 };
+            continue;                                      /* input wake: poll it */
+        }
+        vTaskDelay(pdMS_TO_TICKS(15));
+    }
+}
+
+static void board_init(void)
+{
+    gpio_config_t io = { .pin_bit_mask = BIT64(PIN_TCA_INT) | BIT64(PIN_TOUCH_INT), .mode = GPIO_MODE_INPUT, .pull_up_en = 1 };
+    gpio_config(&io);
+    board_add(TOUCH_ADDR, &s_touch, &s_touch_ok);
+    board_add(GAUGE_ADDR, &s_gauge, &s_gauge_ok);
+    board_add(RTC_ADDR, &s_rtc, &s_rtc_ok);
+    uint8_t cfg1 = 0; bool ok;
+    reg_read(s_tca, 0x07, &cfg1);
+    s_btn_idle = btn_read_raw(&ok);
+    const battery_t bt = battery_read();
+    ESP_LOGW(TAG, "board: buttons idle 0x%02x (cfg 0x%02x), touch %s, gauge %s (%d%% %d mV %d mA), RTC %s",
+             s_btn_idle, cfg1, s_touch_ok ? "ok" : "MISSING", s_gauge_ok ? "ok" : "MISSING", bt.soc, bt.mv, bt.ma, s_rtc_ok ? "ok" : "MISSING");
+    s_time_valid = rtc_load_system_time();
+    cfg_load();
+    time_zone_setup();
+    s_sleep_after_s = cfg_int("sleep_after", 60);
+    s_last_input_us = esp_timer_get_time();
+}

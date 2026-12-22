@@ -13,7 +13,7 @@
 #   add -DEPD_V5=1 to a powered test -> v4 + prerendered rows (row callback is a plain copy; fills checked)
 #   add -DEPD_V4=1 to a powered test -> v3 + stock XOE/MODE sequencing (held high for the whole update)
 #   idf.py -DEPD_POWERED=1 -DEPD_BOLD=1 build -> bold powered test (big block, 60 frames)
-#   idf.py -DEPD_POWERED=1 -DEPD_V8=1 -DEPD_APP=1 build -> firmware skeleton: menu, buttons, greys, boot-stock entry
+#   idf.py -DEPD_POWERED=1 -DEPD_V8=1 -DEPD_APP=1 build -> THE FIRMWARE: books, clock, dashboard, boot-stock entry
 #   add -DEPD_PARTIAL=1 to the skeleton build -> scripted partial-update (ghosting) test
 #   add -DEPD_PORDER=1 to the skeleton build -> pixel-order test (same text in 4 orders)
 #   idf.py -DEPD_POWERED=1 -DEPD_RAILS=1 build -> v2 test + TPS65185 rail/fault monitor
@@ -24,7 +24,7 @@ elseif(EPD_PINCHECK)
 elseif(EPD_DATACHECK)
     set(app_src "datacheck.c" "epd_lcd.c")
 elseif(EPD_POWERED)
-    set(app_src "powered.c" "epd_lcd.c")
+    set(app_src "powered.c" "epd_lcd.c" "fonts.c")
 elseif(EPD_BENCH)
     set(app_src "bench.c" "epd_lcd.c")
 elseif(CLOCK_CHECK)
@@ -37,7 +37,8 @@ idf_component_register(SRCS ${app_src}
                        INCLUDE_DIRS "."
                        REQUIRES esp_driver_gpio esp_driver_i2c esp_driver_pcnt esp_lcd esp_driver_mcpwm esp_hal_rmt esp_hal_lcd
                                 app_update esp_partition esp_timer esp_hal_gpio esp_hw_support spi_flash esp_hal_wdt
-                                fatfs sdmmc esp_driver_sdmmc bootloader_support)
+                                fatfs sdmmc esp_driver_sdmmc bootloader_support
+                                nvs_flash esp_wifi esp_netif esp_event esp_http_client mbedtls esp-tls lwip)
 if(EPD_WEDGE)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE POWERED_WEDGE=1)
 endif()
