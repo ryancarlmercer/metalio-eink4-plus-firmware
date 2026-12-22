@@ -1,0 +1,139 @@
+# Metalio E-Ink4 Plus: hardware and pin map
+
+**Chip:** ESP32-S31 (RISC-V, 320 MHz), 16 MB flash, **no PSRAM**, about 440 KB internal RAM free to an app.
+USB-Serial/JTAG on the USB-C port.
+
+This map was first reconstructed from the stock firmware v2.0.81 (flash image and boot logs), before we knew
+its source was public. Nothing was probed electrically. The stock source's
+`main/boards/metalio-e-ink4-plus/config.h` is now the authoritative list; entries below were confirmed against
+it or on the device where noted.
+
+## Confirmed on the device
+
+| What | Detail |
+|---|---|
+| Buttons | TCA9555 input port 1 (register 0x01), **active low**, idle `0xB7`: VOL+ = bit 0, VOL− = bit 1, POWER = bit 7 |
+| SD card | SDMMC slot 0, 4-bit: CLK 24, CMD 25, D0 20, D1 21, D2 22, D3 23, internal pull-ups (mount, write and read tested) |
+| Panel bus and power | as below; see [DISPLAY.md](DISPLAY.md) |
+
+Confidence:
+- **LOG**: the running firmware printed this exact value
+- **TABLE**: read from a pin table in the firmware binary
+- **CODE**: read from a constant in the machine code (disassembly)
+- **INFER**: deduced, not directly confirmed
+
+## E-ink display (epdiy-style 8-bit parallel bus)
+
+Panel: `E0470A14-AF`, 34-pin, native 1216x684 (UI 684x1216 portrait / 680x1212 used), landscape.
+Touch panel: `LT0470GF0430M`.
+
+| Signal  | epdiy field   | GPIO | Source |
+|---------|---------------|------|--------|
+| D0..D7  | data[0..7]    | 8..15 (LCD_DATA0..7 via IOMUX) | LOG + TABLE |
+| XCL     | clock         | 16   | TABLE + CODE (field order) |
+| XLE     | leh           | 17   | TABLE |
+| XOE     | —             | 18   | TABLE |
+| XSTL    | start_pulse   | 4    | TABLE |
+| SPV     | stv           | 35   | TABLE |
+| CKV     | ckv           | 40   | TABLE (driven by RMT, per log) |
+| MODE    | —             | 19   | TABLE |
+| BORDER  | —             | 37   | TABLE |
+
+Two tables in the binary agree:
+- `0x0731b0`, right after the `epd_board_metalio_eink4_plus_boot_release_holds` string, is the hold list in the
+  order the firmware logs it ("D0..D7/XCL/XLE/XOE/XSTL/SPV/CKV/MODE/BORDER"):
+  `8 9 10 11 12 13 14 15 | 16 17 18 4 35 40 19 37`
+- `0x0731f0` is epdiy's `lcd_bus_config_t`: `data[16] = 8..15 (+ unused = 15)`, `clock=16 ckv=40 start_pulse=4 leh=17 stv=35`
+
+The firmware has a sanity check, "D%d gpio %d != IOMUX LCD_DATA%d pad %d", so the data bus **must** stay on GPIO8–15 (dedicated pads).
+
+### Display power — TPS65185 PMIC, controlled through the TCA9555 expander
+
+| TPS65185 pin | TCA9555 pin | Source |
+|--------------|-------------|--------|
+| VCOM_CTRL    | P0          | CODE (args of the "TPS↔TCA" log line) |
+| PWRUP        | P1          | CODE |
+| WAKEUP       | P2          | CODE |
+| PWR_GOOD     | P7          | CODE |
+
+The TPS65185 is on the main I²C bus (standard address 0x68). VCOM is software-set,
+1.0–3.0 V in 10 mV steps; the factory value is stored per panel (the stock app reads/writes it over BLE).
+
+## Main I²C bus
+
+**SDA = GPIO0, SCL = GPIO1**: CODE (constants in both the "I2C scan" and display "init ok" log calls),
+and LOG (camera "I2C1 SDA=0 SCL=1": the camera sensor shares the bus).
+
+| Address | Device | Role | Source |
+|---------|--------|------|--------|
+| 0x19 | SC7A20H | accelerometer (orientation) | LOG |
+| 0x20 | TCA9555 (PCA9555) | 16-bit I/O expander | LOG |
+| 0x38* | FT6336U | touch controller | LOG (chip id 0x64) *address is FT6336's standard, INFER |
+| 0x3C | camera sensor slot | none fitted on this unit | LOG |
+| 0x51 | PCF8563 | RTC | LOG |
+| 0x55 | BQ27220 | battery fuel gauge | LOG |
+| 0x68* | TPS65185 | e-ink power | INFER (standard address) |
+| 0x6B | CX25601N | battery charger (ICHG 1 A, VREG 4.4 V) | LOG |
+
+## TCA9555 I/O expander (0x20): port map
+
+| Pin | Function | Source |
+|-----|----------|--------|
+| P0  | TPS VCOM_CTRL | CODE |
+| P1  | TPS PWRUP | CODE |
+| P2  | TPS WAKEUP | CODE |
+| P3  | vibration motor (haptic pulse) | LOG |
+| P5  | CAM / SCR_EN (camera + screen power enable) | LOG |
+| P7  | TPS PWR_GOOD (input) | CODE |
+| P1x | touch RST (pulsed at boot) | LOG ("TP RST pulse on TCA P1%d") |
+| P10 | VOL+ key | LOG |
+| P11 | VOL− key | LOG |
+| P12 | shared RST (camera / touch) | LOG |
+| P13 | key pulse/LED? ("pulse=P13") | LOG, function unclear |
+| P14 | RTC interrupt (PCF8563 INT) | LOG |
+| P16 | RTC_IN | LOG (as named by firmware) |
+| P17 | POWER key | LOG |
+
+Expander interrupt → **GPIO2** (LOG).
+
+## Buttons & interrupts
+
+| Function | Pin | Source |
+|----------|-----|--------|
+| BOOT key | GPIO61 | LOG |
+| POWER key | TCA P17 | LOG |
+| VOL+ / VOL− | TCA P10 / P11 | LOG |
+| Expander INT | GPIO2 | LOG |
+| Touch INT | GPIO5 | LOG |
+| unknown interrupt/wake input | GPIO3 | INFER (sits in a list with GPIO2/5/61) |
+
+Holding BOOT at reset probably enters the ROM USB download mode (usual ESP32 strap behaviour), so don't
+use it to pick a boot slot.
+
+## Other peripherals
+
+| Function | Pins | Source |
+|----------|------|--------|
+| Front light, cool LEDs | GPIO6 (LEDC PWM, 20 kHz) | LOG |
+| Front light, warm LEDs | GPIO7 (LEDC PWM, 20 kHz) | LOG |
+| SD card (SDMMC 4-bit) | CLK=24, CMD=25, D0=20, D1=21, D2=22, D3=23 | LOG + stock source, tested |
+| USB analog switch (re-enumeration) | GPIO36 | LOG |
+| Debug UART console | GPIO58 / GPIO59 | LOG |
+| Camera MCLK | GPIO55 (LCD_CAM, 20 MHz) | LOG |
+| Camera I²C | shared main bus (0/1) | LOG |
+
+## Still unknown
+
+- **Audio.** No standard I²S codec name appears in the firmware. There's a `BTAudioCodec` class and log text
+  pointing at a separate "Bluetooth chip" (which also stores VCOM), so audio may go through a companion chip
+  over UART. A full boot log (the "Audio codec started" line onward) would settle it.
+- **Cellular modem.** `Nt26Board(gpio×4)` code exists, but it's shared xiaozhi code and may not be fitted on this board.
+- **Camera DVP data pins.** Not needed unless a camera is added.
+- GPIO3's exact role; TCA P13's function.
+
+## Pins in use (summary)
+
+0 SDA · 1 SCL · 2 TCA_INT · 3 ? · 4 XSTL · 5 TOUCH_INT · 6 FL_COOL · 7 FL_WARM ·
+8–15 EPD D0–D7 · 16 XCL · 17 XLE · 18 XOE · 19 MODE · 20 SD_D0 · (21–23 SD_D1–3) ·
+24 SD_CLK · 25 SD_CMD · 35 SPV · 36 USB_ANA_SW · 37 BORDER · 40 CKV · 55 CAM_MCLK ·
+58/59 UART · 61 BOOT

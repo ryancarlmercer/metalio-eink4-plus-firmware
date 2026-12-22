@@ -1,0 +1,11 @@
+# build output and local state
+build/
+sdkconfig
+sdkconfig.old
+*.bin
+*.elf
+*.map
+test-log.txt
+# never commit a flash backup: it holds Wi-Fi credentials, device tokens and per-device calibration
+backup/
+*.bak
