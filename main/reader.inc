@@ -22,6 +22,44 @@
 static char (*s_books)[BOOK_NAME_MAX];
 static int s_nbooks;
 
+static const char s_welcome[] =
+    "Welcome\n\n"
+    "This is the reader in the custom firmware for the Metalio E-Ink4 Plus. It shows plain text files (.txt) "
+    "from the \"books\" folder on the SD card, in UTF-8 or older Windows encodings, and remembers where you "
+    "stopped in each one.\n\n"
+    "Turning pages\n\n"
+    "Next page: VOL\xE2\x80\x93, a tap on the right two thirds of the screen, a swipe to the left, or the right-hand key "
+    "printed below the screen. Previous page: VOL+, a tap on the left third, a swipe to the right, or the middle key "
+    "below the screen. POWER or the left-hand key below the screen goes back to the list of books.\n\n"
+    "Pages turn with a quick partial update. Every few pages the whole screen refreshes once, with a short black "
+    "flash, to clear the faint ghost that e-ink builds up. You can change how often in custom/config.txt "
+    "(full_every).\n\n"
+    "Adding books\n\n"
+    "Copy .txt files into the books folder on the SD card, with a card reader or with stock's USB transfer mode. "
+    "Project Gutenberg (gutenberg.org) has tens of thousands of free books as \"Plain Text UTF-8\". Long file names "
+    "and accented letters are fine.\n\n"
+    "Sleep\n\n"
+    "After a minute without input the device sleeps. The page stays on the screen, because e-ink needs no power to "
+    "hold a picture. Press any button or touch the screen to carry on.\n\n"
+    "Going back to the stock firmware\n\n"
+    "Choose \"Boot stock firmware\" on the home screen. Before restarting, this firmware saves a copy of itself to "
+    "the SD card. Stock then asks at every start-up whether to install it: Upgrade switches back here, Cancel stays "
+    "in stock.\n\n"
+    "Source code and documentation: github.com/ryancarlmercer/metalio-eink4-plus-firmware\n\n"
+    "\xE2\x80\x94\n\n"
+    "A short passage to try the pages with, from Pride and Prejudice by Jane Austen (1813, public domain):\n\n"
+    "It is a truth universally acknowledged, that a single man in possession of a good fortune, must be in want of a wife.\n\n"
+    "However little known the feelings or views of such a man may be on his first entering a neighbourhood, this truth "
+    "is so well fixed in the minds of the surrounding families, that he is considered the rightful property of some one "
+    "or other of their daughters.\n\n"
+    "\xE2\x80\x9CMy dear Mr. Bennet,\xE2\x80\x9D said his lady to him one day, \xE2\x80\x9Chave you heard that Netherfield Park is let at last?\xE2\x80\x9D\n\n"
+    "Mr. Bennet replied that he had not.\n\n"
+    "\xE2\x80\x9C" "But it is,\xE2\x80\x9D returned she; \xE2\x80\x9C" "for Mrs. Long has just been here, and she told me all about it.\xE2\x80\x9D\n\n"
+    "Mr. Bennet made no answer.\n\n"
+    "\xE2\x80\x9C" "Do not you want to know who has taken it?\xE2\x80\x9D cried his wife impatiently.\n\n"
+    "\xE2\x80\x9CYou want to tell me, and I have no objection to hearing it.\xE2\x80\x9D\n\n"
+    "This was invitation enough.\n";
+
 static int name_cmp(const void *a, const void *b) { return strcasecmp((const char *)a, (const char *)b); }
 static bool ends_txt(const char *n)
 {
@@ -34,12 +72,17 @@ static int books_scan(void)
     if (!s_books) s_books = calloc(BOOKS_MAX, BOOK_NAME_MAX);
     if (!s_books || sd_mount() != ESP_OK) return -1;
     DIR *d = opendir(BOOKS_DIR);
-    if (!d) { mkdir(BOOKS_DIR, 0775); return 0; }
+    if (!d) { mkdir(BOOKS_DIR, 0775); d = opendir(BOOKS_DIR); }
+    if (!d) return -1;
     struct dirent *e;
     while ((e = readdir(d)) && s_nbooks < BOOKS_MAX)
         if (e->d_type != DT_DIR && ends_txt(e->d_name) && strlen(e->d_name) < BOOK_NAME_MAX)
             strlcpy(s_books[s_nbooks++], e->d_name, BOOK_NAME_MAX);
     closedir(d);
+    if (s_nbooks == 0) {                                   /* an empty library gets a short guide to read */
+        FILE *f = fopen(BOOKS_DIR "/Welcome.txt", "w");
+        if (f) { fputs(s_welcome, f); fclose(f); strlcpy(s_books[s_nbooks++], "Welcome.txt", BOOK_NAME_MAX); }
+    }
     qsort(s_books, s_nbooks, BOOK_NAME_MAX, name_cmp);
     return s_nbooks;
 }
