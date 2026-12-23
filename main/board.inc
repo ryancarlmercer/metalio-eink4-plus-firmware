@@ -526,10 +526,20 @@ static void input_drain(void)
  * USB file transfer does when it hands the cable back. Done after every sleep long enough to matter. */
 static void usj_reconnect(void)
 {
+    /* Same as handing the cable back after USB file transfer, which the computer does see as a fresh plug-in:
+     * the analog switch (GPIO36) disconnects the data lines outright for a moment. */
+    usb_serial_jtag_ll_enable_bus_clock(true);
     usb_serial_jtag_ll_phy_enable_pad(false);
-    vTaskDelay(pdMS_TO_TICKS(100));
+    gpio_set_level(36, 0);
+    gpio_set_direction(36, GPIO_MODE_OUTPUT);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    gpio_set_level(36, 1);
+    vTaskDelay(pdMS_TO_TICKS(250));
     usb_serial_jtag_ll_phy_set_defaults();
     usb_serial_jtag_ll_phy_enable_pad(true);
+    vTaskDelay(pdMS_TO_TICKS(100));
+    sdlog("USB reconnected after sleep");
+    ESP_LOGW(TAG, "USB reconnected after sleep");
 }
 
 /* Waits for input up to timeout_ms (-1 = forever). After sleep_after seconds without input the device
