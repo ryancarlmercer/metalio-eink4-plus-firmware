@@ -242,6 +242,46 @@ static void draw_message(const char *title, const char *l1, const char *l2)
     if (l2) font_text_c(&font_body, SCR_W / 2, 500, l2, 3);
 }
 
+/* ---------------- sleep screen ----------------
+ * The framebuffer is saved to the card, a "Sleeping" screen is drawn, and on wake the saved screen is
+ * read back and shown again. No card, no sleep screen: the last screen just stays up. */
+#define SLEEP_SAVE CUSTOM_DIR "/screen.bin"
+static bool sleep_screen(bool entering)
+{
+    const size_t chunk = (size_t)(HEIGHT / FB_CHUNKS) * ROW_BYTES;
+    if (s_fatal != ESP_OK || !s_fb_half[0]) return false;
+    if (entering) {
+        if (!s_card) return false;
+        FILE *f = fopen(SLEEP_SAVE, "wb");
+        if (!f) return false;
+        bool ok = true;
+        for (int h = 0; h < FB_CHUNKS && ok; h++) { hw_wdt_feed(); ok = fwrite(s_fb_half[h], 1, chunk, f) == chunk; }
+        if (fclose(f) != 0) ok = false;
+        if (!ok) { ESP_LOGE(TAG, "sleep screen: saving the screen failed"); return false; }
+        char line[64];
+        fb_fill(0);
+        fb_frame(24, 24, SCR_W - 48, SCR_H - 48, 3, 3);
+        font_text_c(&font_title, SCR_W / 2, 500, "Sleeping", 3);
+        font_text_c(&font_body, SCR_W / 2, 590, "Press a button or touch the screen", 2);
+        font_text_c(&font_body, SCR_W / 2, 635, "to wake up", 2);
+        const battery_t b = battery_read();
+        if (b.ok) { snprintf(line, sizeof(line), "Battery %d%%", b.soc); font_text_c(&font_small, SCR_W / 2, SCR_H - 90, line, 2); }
+        show_full();
+        return s_fatal == ESP_OK;
+    }
+    FILE *f = fopen(SLEEP_SAVE, "rb");
+    bool ok = f != NULL;
+    for (int h = 0; h < FB_CHUNKS && ok; h++) { hw_wdt_feed(); ok = fread(s_fb_half[h], 1, chunk, f) == chunk; }
+    if (f) fclose(f);
+    if (!ok) {                                              /* can't happen often: say how to get going again */
+        ESP_LOGE(TAG, "sleep screen: reading the screen back failed");
+        fb_fill(0);
+        draw_message("Awake", "The last screen could not be restored.", "POWER goes back to the menu.");
+    }
+    show_full();
+    return true;
+}
+
 /* ---------------- start-up ---------------- */
 static esp_err_t app_init(void)
 {
@@ -256,6 +296,7 @@ static esp_err_t app_init(void)
     ESP_RETURN_ON_ERROR(fb_alloc(), TAG, "framebuffer");
     ESP_RETURN_ON_ERROR(pu_alloc(), TAG, "partial update tables");
     board_init();
+    s_sleep_screen = sleep_screen;
     s_clock24 = cfg_int("clock24", 1);
     /* dry frames with panel power off: bus timing, then each row conversion, before anything is powered */
     fb_fill(L_WHITE);

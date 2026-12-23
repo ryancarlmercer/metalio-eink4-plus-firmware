@@ -266,7 +266,10 @@ static const char s_cfg_template[] =
     "#\n"
     "# Reader: page turns between full refreshes, and seconds without input before the device sleeps\n"
     "full_every = 8\n"
-    "sleep_after = 60\n";
+    "sleep_after = 60\n"
+    "#\n"
+    "# Show a \"Sleeping\" screen while asleep (1) or leave the last screen up (0)\n"
+    "sleep_screen = 1\n";
 
 static void cfg_load(void)
 {
@@ -404,6 +407,25 @@ static event_t touch_poll(void)
     }
     return e;
 }
+/* Set by the app: draws a sleep screen (true) or puts the previous screen back (false).
+ * Returns false if it could not, in which case the screen is left as it was. */
+static bool (*s_sleep_screen)(bool entering);
+static bool s_sleep_screen_on = true;
+
+/* After a wake from the sleep screen, swallow the press or touch that woke the device. */
+static void input_drain(void)
+{
+    const int64_t until = esp_timer_get_time() + 3000000;
+    bool ok;
+    while (esp_timer_get_time() < until) {
+        hw_wdt_feed();
+        touch_poll(); btn_poll();
+        if (btn_read_raw(&ok) == s_btn_idle && (!s_touch_ok || gpio_get_level(PIN_TOUCH_INT))) break;
+        vTaskDelay(pdMS_TO_TICKS(15));
+    }
+    touch_poll(); btn_poll();
+}
+
 /* Waits for input up to timeout_ms (-1 = forever). After sleep_after seconds without input the device
  * light-sleeps; a timer wake past the timeout returns EV_TIMER. */
 static event_t wait_event(int timeout_ms)
@@ -421,7 +443,16 @@ static event_t wait_event(int timeout_ms)
         if (now >= deadline) return (event_t){ EV_TIMER, 0, 0 };
         if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000) {
             const int64_t left = deadline == INT64_MAX ? 0 : deadline - now;
+            /* the sleep screen only for sleeping until input: not for the clock's or dashboard's timed sleeps */
+            const bool screen = left == 0 && s_sleep_screen_on && s_sleep_screen && s_sleep_screen(true);
             const wake_t w = board_sleep(left);
+            if (screen) {
+                if (w == WAKE_NONE) { ESP_LOGE(TAG, "light sleep failed: staying awake"); s_sleep_after_s = 0; }
+                s_sleep_screen(false);
+                input_drain();
+                s_last_input_us = esp_timer_get_time();     /* a full idle period before the next sleep */
+                continue;
+            }
             if (w == WAKE_NONE) { ESP_LOGE(TAG, "light sleep failed: staying awake"); s_sleep_after_s = 0; }
             if (w == WAKE_TIMER && esp_timer_get_time() >= deadline - 50000) return (event_t){ EV_TIMER, 0, 0 };
             if (w == WAKE_INPUT && s_sleep_after_s > 0)       /* stay up a few seconds so the press or touch gets read */
@@ -451,5 +482,6 @@ static void board_init(void)
     accel_quiet();
     time_zone_setup();
     s_sleep_after_s = cfg_int("sleep_after", 60);
+    s_sleep_screen_on = cfg_int("sleep_screen", 1) != 0;
     s_last_input_us = esp_timer_get_time();
 }
