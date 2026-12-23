@@ -143,6 +143,7 @@ use it to pick a boot slot.
 | Device | Address | What we use |
 |---|---|---|
 | FT6336U touch | 0x38, INT on GPIO5 (low while touched) | read 5 bytes from 0x02: touch count, XH (event in bits 7–6, `01` = up), XL, YH, YL. Coordinates are already portrait screen pixels (0–683 × 0–1215). G_MODE (0xA4) reads 0x00. |
+| Touch reset | TCA9555 P12, active low (stock `EPD_IO_TP_RST`), shared with the camera/4G reset | the chip keeps its state across ESP restarts; twice after a flash it reported nothing until reset. The firmware pulses P12 low for 10 ms at start-up and, like stock, also polls the chip every 20 ms instead of trusting the INT line alone. |
 | Printed keys below the screen | part of the touch panel | report y ≈ 1600: HOME x ≈ 100, PREV x ≈ 200, NEXT x ≈ 300 (stock `config.h` TOUCH_VK_*) |
 | BQ27220 fuel gauge | 0x55 | state of charge 0x2C (%), voltage 0x08 (mV), current 0x0C (mA, signed); also temperature 0x06 (0.1 K), remaining 0x10 and full-charge 0x12 capacity (mAh), time to empty 0x16 and to full 0x18 (min, 65535 = n/a), cycle count 0x2A, state of health 0x2E (%) |
 | PCF8563 RTC | 0x51 | time registers from 0x02, BCD; seconds bit 7 = clock-integrity flag. Stock keeps **UTC** in it. |

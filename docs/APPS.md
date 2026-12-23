@@ -54,6 +54,11 @@ Free books: Project Gutenberg's EPUB or "Plain Text UTF-8" downloads.
 
 - Text size (small, medium, large, extra large) and margins (narrow, normal, wide). The page re-flows and
   keeps your place.
+- Page: portrait, or landscape with the printed keys on the left (device turned clockwise) or on the right.
+  In landscape the page uses the full 1216-pixel width; taps (left third back, the rest forward, top strip for
+  the menu) and swipes follow the rotation, and VOL+/VOL− still turn pages. The menu and its screens, the
+  Sleeping screen and Powered off stay portrait. (Drawing works in view coordinates: `fb_px`/`fb_get`,
+  partial-update rectangles and touch points are turned back into portrait in `gfx.inc` and `touch_poll`.)
 - Go to: a bar with the position in percent, and −10 / −1 / +1 / +10 buttons.
 - Add or remove a bookmark on the current page (a ribbon marks it at the top corner), and Bookmarks: a list
   with the start of each page; tap one to jump there, or its X to delete it. Bookmarks are kept in
@@ -161,6 +166,7 @@ be set on the device.
 | `light_warmth` | 50 | 0 = all cool LEDs, 100 = all warm, 50 = both fully |
 | `read_size` | m | reader text size: `s`, `m`, `l`, `xl` |
 | `read_margins` | normal | reader margins: `narrow`, `normal`, `wide` |
+| `read_orient` | portrait | reader page: `portrait`, `left` (landscape, keys on the left), `right` |
 | `title` | Custom firmware | the title at the top of the home screen (Settings has a keyboard for it) |
 
 Other files the firmware keeps in `custom/`: `progress.txt` (reading positions), `bookmarks.txt` (byte offset and book name per line), `screen.bin` (the screen

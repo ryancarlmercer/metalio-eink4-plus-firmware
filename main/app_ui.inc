@@ -428,6 +428,8 @@ static bool sleep_screen(bool entering)
         if (fclose(f) != 0) ok = false;
         if (!ok) { ESP_LOGE(TAG, "sleep screen: saving the screen failed"); return false; }
         char line[64];
+        const int rot = s_rot;
+        s_rot = 0;                                          /* the sleep screen is always portrait */
         fb_fill(0);
         fb_frame(24, 24, SCR_W - 48, SCR_H - 48, 3, 3);
         font_text_c(&font_title, SCR_W / 2, 500, "Sleeping", 3);
@@ -435,6 +437,7 @@ static bool sleep_screen(bool entering)
         font_text_c(&font_body, SCR_W / 2, 635, "to wake up", 2);
         const battery_t b = battery_read();
         if (b.ok) { snprintf(line, sizeof(line), "Battery %d%%", b.soc); font_text_c(&font_small, SCR_W / 2, SCR_H - 90, line, 2); }
+        s_rot = rot;
         show_full();
         return s_fatal == ESP_OK;
     }
@@ -444,8 +447,11 @@ static bool sleep_screen(bool entering)
     if (f) fclose(f);
     if (!ok) {                                              /* can't happen often: say how to get going again */
         ESP_LOGE(TAG, "sleep screen: reading the screen back failed");
+        const int rot = s_rot;
+        s_rot = 0;
         fb_fill(0);
         draw_message("Awake", "The last screen could not be restored.", "POWER goes back to the menu.");
+        s_rot = rot;
     }
     show_full();
     return true;
@@ -457,6 +463,8 @@ static bool sleep_screen(bool entering)
  * power-switch chip to cut the power. The next power-on comes back to this firmware. */
 static void power_off_device(void)
 {
+    const int rot = s_rot;
+    s_rot = 0;                                              /* portrait, also when it happens while reading */
     draw_header("Powered off");
     font_text_c(&font_title, SCR_W / 2, 520, "Powered off", 3);
     font_text_c(&font_body, SCR_W / 2, 600, "Hold POWER to turn it on", 2);
@@ -485,6 +493,7 @@ static void power_off_device(void)
     draw_message("Still on", "The device did not switch off.", "It may stay on while plugged in.");
     show_full();
     vTaskDelay(pdMS_TO_TICKS(3000));
+    s_rot = rot;
 }
 
 /* ---------------- start-up ---------------- */

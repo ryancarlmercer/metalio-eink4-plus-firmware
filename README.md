@@ -24,7 +24,7 @@ including the dead ends, so the next person doesn't repeat them.
 | Lato anti-aliased fonts, battery gauge, real-time clock | working |
 | Light sleep with button and touch wake, "Sleeping" screen | working |
 | Power off, auto power-off when unused, battery details and use per day | working |
-| Books: plain text and EPUB, with saved positions, text size, margins, go to and bookmarks | working |
+| Books: plain text and EPUB, with saved positions, text size, margins, go to, bookmarks, landscape | working |
 | Front light (brightness and warmth) | working |
 | USB file transfer (the SD card as a drive on your computer) and update from the SD card | working |
 | Clock and month calendar | working |

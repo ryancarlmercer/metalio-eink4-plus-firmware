@@ -499,7 +499,12 @@ static event_t touch_poll(void)
     static int x0, y0, x1, y1;
     event_t e = { EV_NONE, 0, 0 };
     if (!s_touch_ok) return e;
-    if (gpio_get_level(PIN_TOUCH_INT) && !down) return e;
+    /* the INT line is only a hint, as in stock (touch_input.c): also poll every 20 ms, so a missed or stuck
+     * interrupt can't leave touch dead */
+    static int64_t last_poll;
+    const int64_t tnow = esp_timer_get_time();
+    if (gpio_get_level(PIN_TOUCH_INT) && !down && tnow - last_poll < 20000) return e;
+    last_poll = tnow;
     int x, y;
     const int t = touch_read(&x, &y);
     if (t == TOUCH_DOWN) {
@@ -511,9 +516,18 @@ static event_t touch_poll(void)
         ESP_LOGI(TAG, "touch (%d,%d) -> (%d,%d)", x0, y0, x1, y1);
         if (y0 >= SCR_H + 100) {                            /* printed keys below the screen */
             e.type = x0 < 150 ? EV_HOME : x0 < 250 ? EV_PREV : EV_NEXT;
-        } else if (dx > 120 && abs(dy) < dx) e.type = EV_SWIPE_R;
-        else if (-dx > 120 && abs(dy) < -dx) e.type = EV_SWIPE_L;
-        else { e.type = EV_TAP; e.x = x0; e.y = y0 < SCR_H ? y0 : SCR_H - 1; }
+        } else {
+            if (s_rot) {                                    /* landscape: into the view's coordinates */
+                const int a = x0, b = x1;
+                if (s_rot == 1) { x0 = SCR_H - 1 - y0; y0 = a; x1 = SCR_H - 1 - y1; y1 = b; }
+                else { x0 = y0; y0 = SCR_W - 1 - a; x1 = y1; y1 = SCR_W - 1 - b; }
+            }
+            const int vx = x1 - x0, vy = y1 - y0;
+            if (vx > 120 && abs(vy) < vx) e.type = EV_SWIPE_R;
+            else if (-vx > 120 && abs(vy) < -vx) e.type = EV_SWIPE_L;
+            else { e.type = EV_TAP; e.x = x0 < 0 ? 0 : x0 < VW ? x0 : VW - 1; e.y = y0 < 0 ? 0 : y0 < VH ? y0 : VH - 1; }
+            (void)dx; (void)dy;
+        }
     }
     return e;
 }
@@ -635,6 +649,16 @@ static void board_init(void)
 {
     gpio_config_t io = { .pin_bit_mask = BIT64(PIN_TCA_INT) | BIT64(PIN_TOUCH_INT), .mode = GPIO_MODE_INPUT, .pull_up_en = 1 };
     gpio_config(&io);
+    /* reset the touch chip (TCA P12, active low, shared with the camera/4G reset; stock config.h EPD_IO_TP_RST):
+     * it keeps its state across our restarts, and twice came up after a flash without reporting touches */
+    uint8_t out1 = 0, cfgp1 = 0xFF;
+    if (reg_read(s_tca, 0x03, &out1) == ESP_OK && reg_read(s_tca, 0x07, &cfgp1) == ESP_OK && !(cfgp1 & 0x04)) {
+        reg_write(s_tca, 0x03, out1 & ~0x04);
+        vTaskDelay(pdMS_TO_TICKS(10));
+        reg_write(s_tca, 0x03, out1 | 0x04);
+        vTaskDelay(pdMS_TO_TICKS(300));
+        ESP_LOGI(TAG, "touch: reset pulse on TCA P12");
+    } else ESP_LOGW(TAG, "touch: P12 is not an output (cfg 0x%02x): no reset", cfgp1);
     board_add(TOUCH_ADDR, &s_touch, &s_touch_ok);
     board_add(GAUGE_ADDR, &s_gauge, &s_gauge_ok);
     board_add(RTC_ADDR, &s_rtc, &s_rtc_ok);

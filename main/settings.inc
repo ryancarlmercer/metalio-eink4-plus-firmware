@@ -34,6 +34,8 @@ static const char *const s_rsize_names[] = { "Small", "Medium", "Large", "Extra 
 static const char *const s_rsize_vals[] = { "s", "m", "l", "xl" };
 static const char *const s_rmarg_names[] = { "Narrow", "Normal", "Wide" };
 static const char *const s_rmarg_vals[] = { "narrow", "normal", "wide" };
+static const char *const s_orient_names[] = { "Portrait", "Landscape, keys on the left", "Landscape, keys on the right" };
+static const char *const s_orient_vals[] = { "portrait", "left", "right" };
 static const char *const s_refr_names[] = { "Every 15 minutes", "Every 30 minutes", "Every hour", "Every 2 hours" };
 static const char *const s_refr_vals[] = { "15", "30", "60", "120" };
 
@@ -52,6 +54,7 @@ static const opt_t s_opts[] = {
     OPT("off_after", "Power off", "60", s_off),
     OPT("read_size", "Reader: text size", "m", s_rsize),
     OPT("read_margins", "Reader: margins", "normal", s_rmarg),
+    OPT("read_orient", "Reader: page", "portrait", s_orient),
     OPT("full_every", "Reader: full refresh", "8", s_full),
     OPT("refresh", "Dashboard: refresh", "30", s_refr),
 };

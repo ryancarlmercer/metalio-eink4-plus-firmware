@@ -15,7 +15,7 @@
 #define BOOKS_MAX     120
 #define BOOK_NAME_MAX 96
 #define RD_Y0         44
-#define RD_Y1         1138                 /* last baseline must fit above this */
+#define RD_Y1         (VH - 78)            /* last baseline must fit above this */
 #define RD_MENU_Y     110                  /* a tap above this opens the reader menu */
 static const font_t *s_rfont = &font_body;
 static int s_rline = 44, s_rgap = 10, s_rx0 = 34, s_rx1 = SCR_W - 34;
@@ -32,7 +32,13 @@ static void rd_style(void)
     else { s_rfont = &font_body; s_rline = 44; }
     s_rgap = s_rline / 4;
     const int mx = !strcmp(m, "narrow") ? 18 : !strcmp(m, "wide") ? 72 : 34;
-    s_rx0 = mx; s_rx1 = SCR_W - mx;
+    s_rx0 = mx; s_rx1 = VW - mx;
+}
+/* read_orient: portrait, left (turned clockwise, keys on the left) or right (keys on the right) */
+static int rd_orient(void)
+{
+    const char *o = cfg_get("read_orient", "portrait");
+    return !strcmp(o, "left") ? 1 : !strcmp(o, "right") ? 2 : 0;
 }
 #define RD_BUF        8192
 #define RD_HIST       64
@@ -281,8 +287,8 @@ static void rd_draw(const char *name, long off, long *next)
     *next = rd_layout(off, true);
     for (int i = 0; i < s_nbm; i++)
         if (s_bm[i] == off) {                              /* a bookmark ribbon in the top right corner */
-            fb_rect(SCR_W - 62, 0, 30, 44, L_BLACK);
-            for (int r = 0; r < 12; r++) { fb_rect(SCR_W - 62, 44 + r, 14 - r, 1, L_BLACK); fb_rect(SCR_W - 46 + r, 44 + r, 14 - r, 1, L_BLACK); }
+            fb_rect(VW - 62, 0, 30, 44, L_BLACK);
+            for (int r = 0; r < 12; r++) { fb_rect(VW - 62, 44 + r, 14 - r, 1, L_BLACK); fb_rect(VW - 46 + r, 44 + r, 14 - r, 1, L_BLACK); }
         }
     /* footer: title, progress bar, percentage */
     char t[BOOK_NAME_MAX];
@@ -290,10 +296,10 @@ static void rd_draw(const char *name, long off, long *next)
     const int pct = s_bsize ? (int)((*next >= s_bsize ? 100 : (int64_t)off * 100 / s_bsize)) : 100;
     char p[16];
     snprintf(p, sizeof(p), "%d%%", pct);
-    fb_rect(RD_X0, 1160, RD_X1 - RD_X0, 2, L_LIGHT);
-    fb_rect(RD_X0, 1158, (RD_X1 - RD_X0) * pct / 100, 6, L_DARK);
-    font_text(&font_small, RD_X0, 1200, t, 2, RD_X1 - RD_X0 - 90);
-    font_text_r(&font_small, RD_X1, 1200, p, 3);
+    fb_rect(RD_X0, VH - 56, RD_X1 - RD_X0, 2, L_LIGHT);
+    fb_rect(RD_X0, VH - 58, (RD_X1 - RD_X0) * pct / 100, 6, L_DARK);
+    font_text(&font_small, RD_X0, VH - 16, t, 2, RD_X1 - RD_X0 - 90);
+    font_text_r(&font_small, RD_X1, VH - 16, p, 3);
 }
 
 /* ---- bookmarks: lines "offset<TAB>file name" ---- */
@@ -477,7 +483,7 @@ static long rd_bookmarks(const char *name)
 }
 
 /* ---- reader menu ---- */
-enum { RM_BACK, RM_SIZE, RM_MARGINS, RM_GOTO, RM_BMK_ADD, RM_BMKS, RM_LIGHT, RM_LIBRARY, RM_N };
+enum { RM_BACK, RM_SIZE, RM_MARGINS, RM_ORIENT, RM_GOTO, RM_BMK_ADD, RM_BMKS, RM_LIGHT, RM_LIBRARY, RM_N };
 #define RM_Y0 120
 #define RM_IH 104
 static void draw_rmenu(const char *name, long off, int sel, const char *note)
@@ -494,6 +500,8 @@ static void draw_rmenu(const char *name, long off, int sel, const char *note)
     snprintf(v[RM_BACK], 64, "Back to the book (%d%%)", rd_pct(off));
     snprintf(v[RM_SIZE], 64, "Text size: %s", !strcmp(z, "s") ? "Small" : !strcmp(z, "l") ? "Large" : !strcmp(z, "xl") ? "Extra large" : "Medium");
     snprintf(v[RM_MARGINS], 64, "Margins: %s", !strcmp(m, "narrow") ? "Narrow" : !strcmp(m, "wide") ? "Wide" : "Normal");
+    const int ro = rd_orient();
+    snprintf(v[RM_ORIENT], 64, "Page: %s", ro == 1 ? "landscape, keys left" : ro == 2 ? "landscape, keys right" : "portrait");
     snprintf(v[RM_GOTO], 64, "Go to...");
     snprintf(v[RM_BMK_ADD], 64, here ? "Remove the bookmark on this page" : "Add bookmark here");
     snprintf(v[RM_BMKS], 64, "Bookmarks (%d)", nb);
@@ -536,11 +544,13 @@ static long rd_menu(const char *name, long off)
         switch (act) {
         case RM_BACK: return off;
         case RM_LIBRARY: return -1;
-        case RM_SIZE: case RM_MARGINS: {
-            static const char *const zs[] = { "s", "m", "l", "xl" }, *const ms[] = { "narrow", "normal", "wide" };
-            const char *const *list = act == RM_SIZE ? zs : ms;
+        case RM_SIZE: case RM_MARGINS: case RM_ORIENT: {
+            static const char *const zs[] = { "s", "m", "l", "xl" }, *const ms[] = { "narrow", "normal", "wide" },
+                              *const os[] = { "portrait", "left", "right" };
+            const char *const *list = act == RM_SIZE ? zs : act == RM_MARGINS ? ms : os;
             const int n = act == RM_SIZE ? 4 : 3;
-            const char *key = act == RM_SIZE ? "read_size" : "read_margins", *cur = cfg_get(key, act == RM_SIZE ? "m" : "normal");
+            const char *key = act == RM_SIZE ? "read_size" : act == RM_MARGINS ? "read_margins" : "read_orient";
+            const char *cur = cfg_get(key, act == RM_SIZE ? "m" : act == RM_MARGINS ? "normal" : "portrait");
             int k = 0;
             for (int i = 0; i < n; i++) if (!strcmp(cur, list[i])) k = i;
             cfg_set(key, list[(k + 1) % n]);
@@ -589,6 +599,7 @@ static void app_read(const char *name)
     s_bsize = ftell(s_bf);
     s_rbuf = malloc(RD_BUF);
     if (!s_rbuf) { fclose(s_bf); return; }
+    s_rot = rd_orient();                                   /* the page may be landscape; menus stay portrait */
     rd_style();
     s_nbm = bmk_list(name, s_bm, 40);
     long off = progress_get(name), next;
@@ -605,14 +616,18 @@ static void app_read(const char *name)
         switch (e.type) {
         case EV_DOWN: case EV_NEXT: case EV_SWIPE_L: dir = 1; break;
         case EV_UP: case EV_PREV: case EV_SWIPE_R: dir = -1; break;
-        case EV_TAP: dir = e.y < RD_MENU_Y ? 2 : e.x < SCR_W / 3 ? -1 : 1; break;
+        case EV_TAP: dir = e.y < RD_MENU_Y ? 2 : e.x < VW / 3 ? -1 : 1; break;
         case EV_SELECT: dir = 2; break;
         case EV_HOME: goto out;
         default: break;
         }
         if (!dir) continue;
         if (dir == 2) {                                    /* the menu */
+            s_rot = 0;
+            rd_style();
             const long to = rd_menu(name, off);
+            s_rot = rd_orient();
+            rd_style();
             if (to < 0) goto out;
             if (to != off) progress_set(name, to);
             off = to;
@@ -635,11 +650,12 @@ static void app_read(const char *name)
         off = to;
         rd_draw(name, off, &next);
         if (++turns % full_every == 0) show_full();
-        else if (pu_begin_all(0, 0, SCR_W, SCR_H)) show_partial_now();
+        else if (pu_begin_all(0, 0, VW, VH)) show_partial_now();
         else show_full();
         progress_set(name, off);
     }
 out:
+    s_rot = 0;
     progress_set(name, off);
     free(s_rbuf); s_rbuf = NULL;
     fclose(s_bf); s_bf = NULL;

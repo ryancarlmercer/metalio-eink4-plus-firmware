@@ -69,13 +69,35 @@ static void fb_fill(int level)
 /* bit slot of the pixel at py%4: MIRRORED, the pixel at py%4 == k goes in bits 7-2k..6-2k
  * (pixel-order test 2026-12-22: band 2 was the sharp one) */
 static uint8_t s_pslot[4] = { 3, 2, 1, 0 };
+/* Landscape (the reader only): s_rot 1 = turned clockwise (keys below the screen end up on the left),
+ * 2 = anticlockwise (keys on the right). Drawing then uses landscape coordinates, VW x VH, and every pixel,
+ * partial-update rectangle and touch is turned back into portrait here and in touch_poll(). */
+static int s_rot;
+#define VW (s_rot ? SCR_H : SCR_W)
+#define VH (s_rot ? SCR_W : SCR_H)
+static inline void rot_pt(int *x, int *y)                   /* view -> portrait */
+{
+    const int lx = *x, ly = *y;
+    if (s_rot == 1) { *x = ly; *y = SCR_H - 1 - lx; }
+    else if (s_rot == 2) { *x = SCR_W - 1 - ly; *y = lx; }
+}
+static void rot_rect(int *x, int *y, int *w, int *h)        /* view rectangle -> portrait rectangle */
+{
+    if (!s_rot) return;
+    const int lx = *x, ly = *y, lw = *w, lh = *h;
+    if (s_rot == 1) { *x = ly; *y = SCR_H - (lx + lw); }
+    else { *x = SCR_W - (ly + lh); *y = lx; }
+    *w = lh; *h = lw;
+}
 static inline uint8_t fb_get(int px, int py)
 {
+    if (s_rot) rot_pt(&px, &py);
     if ((unsigned)px >= HEIGHT || (unsigned)py >= WIDTH) return 0;
     return (s_fbrow[HEIGHT - 1 - px][py >> 2] >> (2 * s_pslot[py & 3])) & 3;
 }
 static inline void fb_px(int px, int py, int level)
 {
+    if (s_rot) rot_pt(&px, &py);
     if ((unsigned)px >= HEIGHT || (unsigned)py >= WIDTH) return;
     uint8_t *b = s_fbrow[HEIGHT - 1 - px] + (py >> 2);
     int sh = 2 * s_pslot[py & 3];
@@ -355,6 +377,7 @@ static esp_err_t pu_alloc(void)
 /* portrait rectangle; returns false if it is too big (caller does a full update) */
 static bool pu_region(int x, int y, int w, int h)
 {
+    rot_rect(&x, &y, &w, &h);
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > HEIGHT) w = HEIGHT - x;
@@ -376,6 +399,7 @@ static bool pu_begin_all(int x, int y, int w, int h)
 static bool pu_begin(int x, int y, int w, int h)
 {
     s_pu_all = false;
+    rot_rect(&x, &y, &w, &h);
     if (x < 0) { w += x; x = 0; }
     if (y < 0) { h += y; y = 0; }
     if (x + w > HEIGHT) w = HEIGHT - x;
