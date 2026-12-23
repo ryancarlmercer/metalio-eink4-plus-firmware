@@ -25,7 +25,8 @@ including the dead ends, so the next person doesn't repeat them.
 | Light sleep with button and touch wake, "Sleeping" screen | working |
 | Books: plain-text reader with saved positions | working |
 | Clock and month calendar | working |
-| Dashboard: Wi-Fi (stock's saved network), time sync, weather, iCal calendar | Wi-Fi and time sync tested; weather and calendar need settings |
+| Dashboard: Wi-Fi (stock's saved network), time sync, weather and 7-day forecast | working |
+| Settings screen on the device, saved to `config.txt` | working |
 
 How to use it, the controls and the settings file: [docs/APPS.md](docs/APPS.md).
 

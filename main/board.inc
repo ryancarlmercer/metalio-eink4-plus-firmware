@@ -257,10 +257,6 @@ static const char s_cfg_template[] =
     "# lon = -0.12\n"
     "units = c\n"
     "#\n"
-    "# Dashboard calendar: a private iCal (.ics) address, e.g. Google Calendar > Settings > your calendar >\n"
-    "# \"Secret address in iCal format\". Keep this file private: anyone with the address can read the calendar.\n"
-    "# ics = https://calendar.google.com/calendar/ical/.../basic.ics\n"
-    "#\n"
     "# Minutes between dashboard refreshes\n"
     "refresh = 30\n"
     "#\n"
@@ -331,6 +327,8 @@ static esp_err_t cfg_save(void)
                 const size_t n = strlen(s_cfg[i].key);
                 if (!strncmp(k, s_cfg[i].key, n) && (k[n] == ' ' || k[n] == '\t' || k[n] == '=')) { hit = i; break; }
             }
+        if (*k != '#' && !strncmp(k, "ics", 3) && (k[3] == ' ' || k[3] == '\t' || k[3] == '=')) continue;   /* calendar: removed */
+        if (*k == '#' && (strstr(k, "iCal") || !strncmp(k, "# ics =", 7))) continue;
         if (hit >= 0 && !done[hit]) { fprintf(out, "%s = %s\n", s_cfg[hit].key, s_cfg[hit].val); done[hit] = true; }
         else if (hit < 0) fputs(line, out);
     }
@@ -518,6 +516,11 @@ static void board_init(void)
              s_btn_idle, cfg1, s_touch_ok ? "ok" : "MISSING", s_gauge_ok ? "ok" : "MISSING", bt.soc, bt.mv, bt.ma, s_rtc_ok ? "ok" : "MISSING");
     s_time_valid = rtc_load_system_time();
     cfg_load();
+    if (cfg_get("ics", NULL)) {                            /* the calendar feature is gone: don't keep the private link */
+        for (int i = 0; i < s_cfg_n; i++) if (!strcmp(s_cfg[i].key, "ics")) { s_cfg[i] = s_cfg[--s_cfg_n]; break; }
+        ESP_LOGW(TAG, "removed the calendar address from config.txt: %s", esp_err_to_name(cfg_save()));
+        unlink(CONFIG_PATH ".bak");                        /* a hand-made backup of the file would still hold it */
+    }
     sdlog("---- boot: custom firmware, reset reason %d", (int)esp_reset_reason());
     accel_quiet();
     time_zone_setup();

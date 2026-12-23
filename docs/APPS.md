@@ -6,7 +6,7 @@
 |---|---|
 | Books | the plain-text reader |
 | Clock | large clock, date and a month calendar |
-| Dashboard | Wi-Fi: weather and upcoming calendar events |
+| Dashboard | Wi-Fi: current weather and a 7-day forecast |
 | Settings | change the settings below on the device; saved to `config.txt` |
 | Display test | grey levels and font samples |
 | About | firmware, battery, time and time zone, SD card, memory |
@@ -47,14 +47,14 @@ date changes. The time comes from the real-time clock, which stock and the Dashb
 Turns Wi-Fi on, using the networks **saved by stock** (it reads them, read-only), and then:
 
 1. sets the clock from NTP and writes it to the real-time clock;
-2. fetches the weather from Open-Meteo (no account or key) if `lat` and `lon` are set;
-3. fetches upcoming events (next 14 days) from an iCal address if `ics` is set.
+2. fetches the weather from Open-Meteo (no account or key) for the location in Settings.
 
-Then Wi-Fi goes off again. It refreshes every `refresh` minutes (at least 5) and sleeps in between. VOL+
-refreshes now, POWER goes back.
+Then Wi-Fi goes off again. The screen shows the current temperature, conditions and wind, and a 7-day forecast
+with highs, lows and the chance of rain. It refreshes every `refresh` minutes (at least 5) and sleeps in between.
+VOL+ refreshes now, POWER goes back.
 
-Calendar support: single and repeating events (daily, weekly with days, monthly, yearly, interval, count,
-until). Not supported: cancelled single occurrences (EXDATE) and rules like "second Tuesday".
+(An iCal calendar was tried and removed. Older builds read an `ics` setting; this one deletes that line from
+`config.txt` at start-up so the private link doesn't stay on the card.)
 
 ## Sleep
 
@@ -69,8 +69,8 @@ While asleep, the USB serial port stops working. To flash over USB, restart the 
 
 **On the device:** Settings on the home menu lists each setting with its current value. VOL+ and VOL− move,
 and POWER or a tap steps to the next value. Weather location opens a number pad for latitude and longitude.
-Done (or the left key below the screen) saves to `config.txt` on the card, keeping its comments. Only the
-calendar address has to be edited on a computer.
+Done (or the left key below the screen) saves to `config.txt` on the card, keeping its comments. Everything can
+be set on the device.
 
 **In `custom/config.txt` on the SD card:** written with comments on first start. Lines are `key = value`, and `#` starts a comment.
 
@@ -81,7 +81,6 @@ calendar address has to be edited on a computer.
 | `week_start` | 1 | first day of the calendar week: 1 = Monday, 0 = Sunday |
 | `lat`, `lon` | none | location for the weather |
 | `units` | c | `c` (°C, km/h) or `f` (°F, mph) |
-| `ics` | none | a private iCal (.ics) address. Anyone with it can read the calendar, so keep the file private. |
 | `refresh` | 30 | minutes between Dashboard refreshes |
 | `full_every` | 8 | reader page turns between full refreshes |
 | `sleep_after` | 60 | seconds without input before sleeping; 0 = never |
