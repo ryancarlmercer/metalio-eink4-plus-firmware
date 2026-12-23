@@ -20,6 +20,8 @@
 #include "driver/sdmmc_host.h"
 #include "esp_image_format.h"
 #include "esp_app_desc.h"
+#include "esp_app_format.h"
+#include <errno.h>
 #if defined(POWERED_PARTIAL) || defined(POWERED_PORDER)
 #pragma GCC diagnostic ignored "-Wunused-function"   /* app screens unused by the tests */
 #endif
@@ -92,7 +94,7 @@ static const struct { const char *title, *sub; } s_home[] = {
     { "Clock", "Time and calendar; sleeps between minutes" },
     { "Dashboard", "Weather and calendar over Wi-Fi" },
     { "Settings", "Time zone, clock, weather, sleep" },
-    { "Display test", "Grey levels and fonts" },
+    { "Update from SD card", "Installs update.bin from the card" },
     { "About", "Battery, memory, storage" },
     { "Boot stock firmware", "Saves this firmware to SD, then restarts" },
     { "Power off", "Hold POWER to turn it on again" },
@@ -100,7 +102,7 @@ static const struct { const char *title, *sub; } s_home[] = {
 #define HOME_N  ((int)(sizeof(s_home) / sizeof(s_home[0])))
 #define HOME_Y0 120
 #define HOME_IH 124
-enum { HOME_BOOKS, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_TEST, HOME_ABOUT, HOME_STOCK, HOME_POWEROFF };
+enum { HOME_BOOKS, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_UPDATE, HOME_ABOUT, HOME_STOCK, HOME_POWEROFF };
 
 static void home_item(int i, bool sel)
 {
@@ -111,12 +113,13 @@ static void home_item(int i, bool sel)
 }
 static void draw_home(int sel)
 {
-    draw_header("Custom firmware");
+    draw_header(cfg_get("title", "Custom firmware"));
     for (int i = 0; i < HOME_N; i++) home_item(i, i == sel);
     draw_footer("VOL+ / VOL-: move    POWER: open    or tap");
 }
 
 /* ---------------- about ---------------- */
+static void screen_test(void);
 static void screen_about(void)
 {
     draw_header("About");
@@ -146,9 +149,9 @@ static void screen_about(void)
     y += 20;
     font_text(&font_small, 34, y, "Source and docs:", 2, 0); y += 36;
     font_text(&font_small, 34, y, "github.com/ryancarlmercer/metalio-eink4-plus-firmware", 3, SCR_W - 68);
-    draw_footer("Any button: back");
+    draw_footer("VOL+: display test    Other buttons: back");
     show_full();
-    wait_event(-1);
+    if (wait_event(-1).type == EV_UP) screen_test();
 }
 
 /* ---------------- display test ---------------- */
@@ -170,9 +173,9 @@ static void screen_test(void)
     font_text(&font_body, 34, y, "Body: The quick brown fox jumps over", 3, SCR_W - 68); y += 70;
     font_text(&font_title, 34, y, "Title: Quick brown fox", 3, SCR_W - 68); y += 70;
     font_text(&font_body, 34, y, "\xC3\xA9 \xC3\xBC \xC3\xB1 \xC3\x9F \xE2\x80\x9Cquotes\xE2\x80\x9D \xE2\x80\x94 \xE2\x80\xA6 \xE2\x82\xAC 25\xC2\xB0", 3, SCR_W - 68);
-    draw_footer("Any button: back");
+    draw_footer("VOL+: display test    Other buttons: back");
     show_full();
-    wait_event(-1);
+    if (wait_event(-1).type == EV_UP) screen_test();
 }
 
 /* ---------------- SD self-copy ---------------- */
@@ -243,6 +246,79 @@ static void draw_message(const char *title, const char *l1, const char *l2)
     draw_header(title);
     if (l1) font_text_c(&font_body, SCR_W / 2, 440, l1, 3);
     if (l2) font_text_c(&font_body, SCR_W / 2, 500, l2, 3);
+}
+
+/* ---------------- update from the SD card ----------------
+ * A running app can't overwrite its own flash slot, and the other slot is stock's, so the install itself is
+ * done by stock's SD upgrade: update.bin is checked, moved to the name stock looks for, and the device
+ * restarts into stock, which offers Upgrade and installs it into this slot. */
+#define SD_UPDATE SD_MOUNT "/update.bin"
+static bool s_no_self_copy;
+static bool app_update_from_sd(void)
+{
+    char l1[160], l2[80];
+    const char *problem = NULL;
+    struct stat st;
+    uint8_t hdr[32 + sizeof(esp_app_desc_t)];
+    esp_app_desc_t desc;
+    if (sd_mount() != ESP_OK) problem = "No SD card";
+    else if (stat(SD_UPDATE, &st) != 0) problem = "No update.bin in the top folder of the card";
+    else {
+        const esp_partition_t *me = esp_ota_get_running_partition();
+        FILE *f = fopen(SD_UPDATE, "rb");
+        const size_t got = f ? fread(hdr, 1, sizeof(hdr), f) : 0;
+        if (f) fclose(f);
+        const esp_image_header_t *ih = (const esp_image_header_t *)hdr;
+        memcpy(&desc, hdr + 32, sizeof(desc));
+        if (got != sizeof(hdr) || ih->magic != ESP_IMAGE_HEADER_MAGIC) problem = "update.bin is not a firmware image";
+        else if (ih->chip_id != ESP_CHIP_ID_ESP32S31) problem = "update.bin is for a different chip";
+        else if (desc.magic_word != ESP_APP_DESC_MAGIC_WORD) problem = "update.bin has no app description";
+        else if (!me || (size_t)st.st_size > me->size) problem = "update.bin is too big for the slot";
+    }
+    if (problem) {
+        draw_message("Update from SD card", problem, "Copy update.bin to the card's top folder");
+        draw_footer("Any button: back");
+        show_full();
+        wait_event(-1);
+        return false;
+    }
+    const esp_app_desc_t *cur = esp_app_get_description();
+    desc.project_name[sizeof(desc.project_name) - 1] = 0; desc.version[sizeof(desc.version) - 1] = 0;
+    desc.date[sizeof(desc.date) - 1] = 0; desc.time[sizeof(desc.time) - 1] = 0;
+    draw_header("Update from SD card");
+    int y = 190;
+    #define L(font, col, ...) do { snprintf(l1, sizeof(l1), __VA_ARGS__); font_text(font, 34, y, l1, col, SCR_W - 68); y += 48; } while (0)
+    L(&font_body, 3, "Found update.bin, %ld KB", (long)(st.st_size / 1024));
+    L(&font_body, 3, "%s %s", desc.project_name, desc.version);
+    L(&font_body, 3, "built %s %s", desc.date, desc.time);
+    y += 20;
+    L(&font_small, 2, "Installed now: %s, built %s %s", cur->version, cur->date, cur->time);
+    if (strcmp(desc.project_name, cur->project_name)) { y += 10; L(&font_small, 3, "Note: this is a different program (%s).", desc.project_name); }
+    if (!memcmp(desc.app_elf_sha256, cur->app_elf_sha256, sizeof(desc.app_elf_sha256))) { y += 10; L(&font_small, 3, "Note: this is the version already installed."); }
+    y += 40;
+    L(&font_body, 3, "To install, the device restarts into the");
+    L(&font_body, 3, "stock firmware: choose Upgrade there.");
+    L(&font_body, 3, "It installs this and starts it.");
+    #undef L
+    draw_footer("POWER: install    VOL+ / VOL-: cancel");
+    show_full();
+    event_t e;
+    do e = wait_event(-1); while (e.type != EV_SELECT && e.type != EV_UP && e.type != EV_DOWN && e.type != EV_HOME && e.type != EV_TAP);
+    if (e.type != EV_SELECT) return false;
+    unlink(SD_FW_PATH);
+    if (rename(SD_UPDATE, SD_FW_PATH) != 0) {
+        snprintf(l2, sizeof(l2), "Could not rename the file (errno %d)", errno);
+        draw_message("Update from SD card", l2, NULL);
+        show_full();
+        vTaskDelay(pdMS_TO_TICKS(3000));
+        return false;
+    }
+    sdlog("update staged: %s %s", desc.project_name, desc.version);
+    ESP_LOGW(TAG, "update staged as %s: %s %s", SD_FW_PATH, desc.project_name, desc.version);
+    draw_message("Installing", "Restarting into the stock firmware.", "Choose Upgrade there.");
+    show_full();
+    for (int i = 0; i < 15; i++) { hw_wdt_feed(); vTaskDelay(pdMS_TO_TICKS(100)); }
+    return true;
 }
 
 /* ---------------- sleep screen ----------------
@@ -405,15 +481,16 @@ void app_main(void)
         case HOME_CLOCK: app_clock(); break;
         case HOME_DASH: app_dashboard(); break;
         case HOME_SETTINGS: app_settings(); break;
-        case HOME_TEST: screen_test(); break;
+        case HOME_UPDATE: if (app_update_from_sd()) { s_no_self_copy = true; open = HOME_STOCK; } break;
         case HOME_ABOUT: screen_about(); break;
         case HOME_POWEROFF: power_off_device(); break;
         }
+        if (open == HOME_STOCK) break;
         redraw = true;
     }
     power_off();                                           /* no-op unless something left it on */
     if (s_fatal != ESP_OK) ESP_LOGE(TAG, "stopping: %s", esp_err_to_name(s_fatal));
-    else {
+    else if (!s_no_self_copy) {
         /* leave a copy of this firmware on the SD card, so stock offers to switch back */
         draw_message("Booting stock", "Saving this firmware", "to the SD card...");
         esp_err_t uerr = display_update();

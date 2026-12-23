@@ -32,7 +32,9 @@ static const char *const s_refr_names[] = { "Every 15 minutes", "Every 30 minute
 static const char *const s_refr_vals[] = { "15", "30", "60", "120" };
 
 #define OPT(k, l, d, a) { k, l, d, (int)(sizeof(a##_names) / sizeof(a##_names[0])), a##_names, a##_vals }
+#define TITLE_DEFAULT "Custom firmware"
 static const opt_t s_opts[] = {
+    { "title", "Home screen title", NULL, 0, NULL, NULL },  /* opens the keyboard */
     OPT("tz", "Time zone", "", s_tz),
     OPT("clock24", "Clock", "1", s_c24),
     OPT("week_start", "Calendar week starts on", "1", s_wk),
@@ -46,7 +48,7 @@ static const opt_t s_opts[] = {
 #define OPT_N   ((int)(sizeof(s_opts) / sizeof(s_opts[0])))
 #define SET_N   (OPT_N + 1)                                 /* + "Done" */
 #define SET_Y0  110
-#define SET_IH  96
+#define SET_IH  88
 
 static int opt_index(const opt_t *o)
 {
@@ -57,6 +59,7 @@ static int opt_index(const opt_t *o)
 static void opt_value_text(int i, char *b, size_t n)
 {
     const opt_t *o = &s_opts[i];
+    if (!o->n && !strcmp(o->key, "title")) { strlcpy(b, cfg_get("title", TITLE_DEFAULT), n); return; }
     if (!o->n) {
         const char *la = cfg_get("lat", NULL), *lo = cfg_get("lon", NULL);
         if (la && *la && lo && *lo) snprintf(b, n, "%s, %s", la, lo); else strlcpy(b, "Not set", n);
@@ -70,11 +73,11 @@ static void set_item(int i, bool sel)
 {
     const int y = SET_Y0 + i * SET_IH;
     if (sel) { fb_rect(22, y + 6, SCR_W - 44, SET_IH - 12, L_LIGHT); fb_frame(22, y + 6, SCR_W - 44, SET_IH - 12, 3, L_BLACK); }
-    if (i == OPT_N) { font_text_c(&font_title, SCR_W / 2, y + 68, "Done", 3); return; }
+    if (i == OPT_N) { font_text_c(&font_title, SCR_W / 2, y + 62, "Done", 3); return; }
     char v[64];
     opt_value_text(i, v, sizeof(v));
-    font_text(&font_small, 44, y + 38, s_opts[i].label, 2, SCR_W - 88);
-    font_text(&font_body, 44, y + 76, v, 3, SCR_W - 88);
+    font_text(&font_small, 44, y + 34, s_opts[i].label, 2, SCR_W - 88);
+    font_text(&font_body, 44, y + 70, v, 3, SCR_W - 88);
 }
 static void draw_settings(int sel)
 {
@@ -153,6 +156,80 @@ static void edit_location(void)
     }
 }
 
+/* ---- on-screen keyboard (for the home screen title) ---- */
+#define KB_Y0   330
+#define KB_KH   104
+#define KB_COLS 10
+#define KB_KW   ((SCR_W - 24) / KB_COLS)
+#define KB_MAX  28
+static const char *const s_kb_rows[2][4] = {
+    { "1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-" },
+    { "1234567890", "QWERTYUIOP", "ASDFGHJKL!", "ZXCVBNM?&:" },
+};
+/* bottom rows: Shift (3 keys wide), Space (4), Delete (3); then Cancel (5), Save (5) */
+static void draw_keyboard(const char *label, const char *t, bool shift)
+{
+    draw_header(label);
+    fb_frame(24, 150, SCR_W - 48, 90, 4, L_BLACK);
+    font_text(&font_title, 44, 212, *t ? t : " ", 3, SCR_W - 88);
+    font_text(&font_small, 28, 290, "Tap the keys. Save keeps it, Cancel leaves it as it was.", 2, SCR_W - 56);
+    char k[2] = { 0, 0 };
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < KB_COLS; c++) {
+            const int x = 12 + c * KB_KW, y = KB_Y0 + r * KB_KH;
+            fb_frame(x + 4, y + 4, KB_KW - 8, KB_KH - 8, 2, L_BLACK);
+            k[0] = s_kb_rows[shift][r][c];
+            font_text_c(&font_title, x + KB_KW / 2, y + 70, k, 3);
+        }
+    static const struct { int c0, w; const char *t; } bot[3] = { { 0, 3, "Shift" }, { 3, 4, "Space" }, { 7, 3, "Delete" } };
+    for (int i = 0; i < 3; i++) {
+        const int x = 12 + bot[i].c0 * KB_KW, y = KB_Y0 + 4 * KB_KH;
+        if (i == 0 && shift) fb_rect(x + 4, y + 4, bot[i].w * KB_KW - 8, KB_KH - 8, L_LIGHT);
+        fb_frame(x + 4, y + 4, bot[i].w * KB_KW - 8, KB_KH - 8, 2, L_BLACK);
+        font_text_c(&font_body, x + bot[i].w * KB_KW / 2, y + 64, bot[i].t, 3);
+    }
+    for (int i = 0; i < 2; i++) {
+        const int w = 5 * KB_KW, x = 12 + i * w, y = KB_Y0 + 5 * KB_KH;
+        fb_frame(x + 4, y + 4, w - 8, KB_KH - 8, 3, L_BLACK);
+        font_text_c(&font_body, x + w / 2, y + 64, i ? "Save" : "Cancel", 3);
+    }
+}
+/* Returns true and fills out (size KB_MAX + 1) when the user saves. */
+static bool edit_text(const char *label, const char *start, char *out)
+{
+    char t[KB_MAX + 1];
+    strlcpy(t, start, sizeof(t));
+    bool shift = false;
+    draw_keyboard(label, t, shift);
+    show_full();
+    while (s_fatal == ESP_OK) {
+        const event_t e = wait_event(-1);
+        if (e.type == EV_HOME || e.type == EV_SELECT) return false;
+        if (e.type != EV_TAP || e.y < KB_Y0 || e.y >= KB_Y0 + 6 * KB_KH || e.x < 12 || e.x >= 12 + KB_COLS * KB_KW) continue;
+        const int r = (e.y - KB_Y0) / KB_KH, c = (e.x - 12) / KB_KW;
+        const size_t n = strlen(t);
+        bool redraw_keys = false;
+        if (r < 4) {
+            if (n < KB_MAX) { t[n] = s_kb_rows[shift][r][c]; t[n + 1] = 0; }
+            if (shift) { shift = false; redraw_keys = true; }      /* one capital, like a phone */
+        } else if (r == 4) {
+            if (c < 3) { shift = !shift; redraw_keys = true; }
+            else if (c < 7) { if (n < KB_MAX && n > 0) { t[n] = ' '; t[n + 1] = 0; } }
+            else if (n) t[n - 1] = 0;
+        } else {
+            if (c < 5) return false;
+            for (char *e2 = t + strlen(t); e2 > t && e2[-1] == ' '; ) *--e2 = 0;
+            strlcpy(out, t, KB_MAX + 1);
+            return true;
+        }
+        if (redraw_keys) partial_prepare(0, 140, SCR_W, KB_Y0 + 5 * KB_KH - 140);
+        else partial_prepare(24, 150, SCR_W - 48, 90);
+        draw_keyboard(label, t, shift);
+        partial_show();
+    }
+    return false;
+}
+
 static void settings_apply(void)
 {
     time_zone_setup();
@@ -187,6 +264,13 @@ static void app_settings(void)
         const int old = sel;
         sel = act;
         const opt_t *o = &s_opts[act];
+        if (!o->n && !strcmp(o->key, "title")) {                          /* title: the keyboard */
+            char t[KB_MAX + 1];
+            if (edit_text("Home screen title", cfg_get("title", TITLE_DEFAULT), t)) cfg_set("title", *t ? t : TITLE_DEFAULT);
+            changed = true;
+            redraw = true;
+            continue;
+        }
         if (!o->n) {                                                      /* location: the number pad */
             edit_location();
             changed = true;

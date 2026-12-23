@@ -219,6 +219,7 @@ static void sd_unmount(void)
 /* A small event log on the card (custom/log.txt), for what happens while USB is down: the chip's
  * USB port stops answering once it has been in light sleep, so the serial log ends there. */
 #include <stdarg.h>
+#include "driver/usb_serial_jtag.h"
 static void sdlog(const char *fmt, ...)
 {
     if (!s_card) return;
@@ -479,6 +480,13 @@ static event_t wait_event(int timeout_ms)
         const int64_t now = esp_timer_get_time();
         if (e.type != EV_NONE) { s_last_input_us = now; sdlog("input %d (%d,%d)", e.type, e.x, e.y); return e; }
         if (now >= deadline) return (event_t){ EV_TIMER, 0, 0 };
+        /* Plugged into a computer: stay awake. Light sleep would kill the USB serial port (logs, flashing). */
+        if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000 && usb_serial_jtag_is_connected()) {
+            static int64_t s_usb_noted;
+            if (now - s_usb_noted > 600000000) { s_usb_noted = now; ESP_LOGI(TAG, "USB host connected: not sleeping"); }
+            vTaskDelay(pdMS_TO_TICKS(15));
+            continue;
+        }
         if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000) {
             const int64_t left = deadline == INT64_MAX ? 0 : deadline - now;
             /* the sleep screen only for sleeping until input: not for the clock's or dashboard's timed sleeps */
