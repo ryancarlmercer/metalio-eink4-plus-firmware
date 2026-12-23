@@ -10,6 +10,7 @@
 | Settings | change the settings below on the device; saved to `config.txt` |
 | Display test | grey levels and font samples |
 | About | firmware, battery, time and time zone, SD card, memory |
+| Power off | switches the device off (as stock does: TCA9555 P13 pulsed 15 times). Hold POWER to turn it on; it comes back to this firmware |
 | Boot stock firmware | saves a copy of this firmware to the SD card, then restarts into stock (see [DUAL-BOOT.md](DUAL-BOOT.md)) |
 
 VOL+ and VOL− move the highlight, POWER opens it. Tapping an item opens it too.

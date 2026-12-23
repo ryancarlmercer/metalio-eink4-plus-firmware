@@ -95,18 +95,19 @@ static const struct { const char *title, *sub; } s_home[] = {
     { "Display test", "Grey levels and fonts" },
     { "About", "Battery, memory, storage" },
     { "Boot stock firmware", "Saves this firmware to SD, then restarts" },
+    { "Power off", "Hold POWER to turn it on again" },
 };
 #define HOME_N  ((int)(sizeof(s_home) / sizeof(s_home[0])))
 #define HOME_Y0 120
-#define HOME_IH 140
-enum { HOME_BOOKS, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_TEST, HOME_ABOUT, HOME_STOCK };
+#define HOME_IH 124
+enum { HOME_BOOKS, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_TEST, HOME_ABOUT, HOME_STOCK, HOME_POWEROFF };
 
 static void home_item(int i, bool sel)
 {
     const int y = HOME_Y0 + i * HOME_IH;
-    if (sel) { fb_rect(22, y + 10, SCR_W - 44, HOME_IH - 20, L_LIGHT); fb_frame(22, y + 10, SCR_W - 44, HOME_IH - 20, 3, L_BLACK); }
-    font_text(&font_title, 52, y + 72, s_home[i].title, 3, SCR_W - 100);
-    font_text(&font_small, 54, y + 110, s_home[i].sub, 2, SCR_W - 100);
+    if (sel) { fb_rect(22, y + 6, SCR_W - 44, HOME_IH - 12, L_LIGHT); fb_frame(22, y + 6, SCR_W - 44, HOME_IH - 12, 3, L_BLACK); }
+    font_text(&font_title, 52, y + 64, s_home[i].title, 3, SCR_W - 100);
+    font_text(&font_small, 54, y + 100, s_home[i].sub, 2, SCR_W - 100);
 }
 static void draw_home(int sel)
 {
@@ -284,6 +285,41 @@ static bool sleep_screen(bool entering)
     return true;
 }
 
+/* ---------------- power off ----------------
+ * As stock does it (boards/common/display/epdiy/panel/epd_board_adapter.c, pwr_key_pulse_train): pulse the
+ * TCA9555's P13 (port 1 bit 3, an output, low by default) high/low 15 times, 100 ms each, which tells the
+ * power-switch chip to cut the power. The next power-on comes back to this firmware. */
+static void power_off_device(void)
+{
+    draw_header("Powered off");
+    font_text_c(&font_title, SCR_W / 2, 520, "Powered off", 3);
+    font_text_c(&font_body, SCR_W / 2, 600, "Hold POWER to turn it on", 2);
+    show_full();
+    if (s_fatal != ESP_OK) return;
+    sdlog("power off");
+    const esp_partition_t *me = esp_ota_get_running_partition();
+    if (me) ESP_LOGW(TAG, "power off: next boot -> %s: %s", me->label, esp_err_to_name(esp_ota_set_boot_partition(me)));
+    sd_unmount();
+    uint8_t out = 0;
+    reg_read(s_tca, 0x03, &out);
+    for (int round = 0; round < 5; round++) {                 /* stock keeps pulsing; the power goes within the first */
+        for (int i = 0; i < 15; i++) {
+            hw_wdt_feed();
+            reg_write(s_tca, 0x03, out | 0x08); vTaskDelay(pdMS_TO_TICKS(100));
+            reg_write(s_tca, 0x03, out & ~0x08); vTaskDelay(pdMS_TO_TICKS(100));
+        }
+        vTaskDelay(pdMS_TO_TICKS(200));
+    }
+    /* still running (e.g. the power chip keeps it on while USB power is connected): carry on */
+    ESP_LOGW(TAG, "power off: still on after the pulses");
+    return_to_stock();
+    sd_mount();
+    sdlog("power off: still on after the pulses");
+    draw_message("Still on", "The device did not switch off.", "It may stay on while plugged in.");
+    show_full();
+    vTaskDelay(pdMS_TO_TICKS(3000));
+}
+
 /* ---------------- start-up ---------------- */
 static esp_err_t app_init(void)
 {
@@ -371,6 +407,7 @@ void app_main(void)
         case HOME_SETTINGS: app_settings(); break;
         case HOME_TEST: screen_test(); break;
         case HOME_ABOUT: screen_about(); break;
+        case HOME_POWEROFF: power_off_device(); break;
         }
         redraw = true;
     }

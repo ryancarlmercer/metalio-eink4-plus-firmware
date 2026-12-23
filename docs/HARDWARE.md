@@ -148,6 +148,12 @@ use it to pick a boot slot.
 | PCF8563 RTC | 0x51 | time registers from 0x02, BCD; seconds bit 7 = clock-integrity flag. Stock keeps **UTC** in it. |
 | SC7A20H accelerometer | 0x19 (0x18 alt) | not used; see the shared interrupt line below |
 
+## Power off
+
+Stock switches the device off by pulsing TCA9555 **P13** (port 1 bit 3, an output, low when idle) high and low
+15 times, 100 ms each (`PWR_PULSE_*` in stock's `config.h`, `epd_board_adapter_pwr_key_pulse_train()`),
+and keeps repeating the train until the power goes. The custom firmware does the same.
+
 ## Stock's settings in NVS (read-only use)
 
 The custom firmware reads two of stock's settings and never writes stock's `nvs`:
