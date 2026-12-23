@@ -4,7 +4,7 @@
 
 | Item | What it does |
 |---|---|
-| Books | the plain-text reader |
+| Books | the reader: plain text and EPUB |
 | Clock | large clock, date and a month calendar |
 | Dashboard | Wi-Fi: current weather and a 7-day forecast |
 | Settings | change the settings below on the device; saved to `config.txt` |
@@ -28,7 +28,7 @@ The status line at the top shows the battery and the time.
 
 ## Books
 
-Put `.txt` files in a `books` folder at the root of the SD card. UTF-8 is expected, and older Windows
+Put `.txt` or `.epub` files in a `books` folder at the root of the SD card. UTF-8 is expected, and older Windows
 (CP1252) files are read too. Long file names and accented letters are fine. If the folder is empty, the firmware
 writes a short `Welcome.txt` that explains the controls.
 
@@ -37,7 +37,18 @@ writes a short `Welcome.txt` that explains the controls.
 - Page turns use a fast partial update (~0.6 s). Every `full_every` pages, the whole screen refreshes once
   with a short black flash to clear e-ink ghosting.
 
-Free books: Project Gutenberg's "Plain Text UTF-8" downloads.
+**EPUB.** The first time an EPUB is opened, it is converted to plain text (a few seconds; "Preparing this
+book…") and saved in `custom/epub/` as `<file name>.<file size>.txt`; after that it opens at once. Chapters
+come in reading (spine) order, paragraphs and headings keep their breaks, and images, styles and links are
+left out. The library shows each EPUB's own title (`dc:title`), read once and cached in
+`custom/epub/titles.txt`, and is sorted by title. Copy-protected (DRM) EPUBs can't be opened. Replacing a
+book with a different file converts it again (the cache is keyed by size); delete `custom/epub/` to clear it.
+
+How it works with no PSRAM in use: the zip's central directory is read from the card entry by entry,
+chapters are inflated through a 32 KB window by the ROM's `tinfl_decompress`, and the XHTML is parsed byte by
+byte as it comes out, so memory use stays near 75 KB whatever the book's size (see `main/epub.inc`).
+
+Free books: Project Gutenberg's EPUB or "Plain Text UTF-8" downloads.
 
 **Reader menu.** POWER, or a tap on the top strip of the page, opens a menu:
 

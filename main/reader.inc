@@ -1,5 +1,6 @@
 /*
- * Books: a library of .txt files in /books on the SD card, and a reader.
+ * Books: a library of .txt and .epub files in /books on the SD card, and a reader.
+ * EPUBs are converted to text once, the first time they are opened (epub.inc).
  *
  * Text is UTF-8 (or Windows-1252), word-wrapped in Lato. Pages are laid out on the fly from a byte offset, so
  * books of any size work and nothing is pre-processed. The reading position of each book is kept in
@@ -37,11 +38,12 @@ static void rd_style(void)
 #define RD_HIST       64
 
 static char (*s_books)[BOOK_NAME_MAX];
+static char (*s_titles)[BOOK_NAME_MAX];               /* shown names, same order as s_books */
 static int s_nbooks;
 
 static const char s_welcome[] =
     "Welcome\n\n"
-    "This is the reader in the custom firmware for the Metalio E-Ink4 Plus. It shows plain text files (.txt) "
+    "This is the reader in the custom firmware for the Metalio E-Ink4 Plus. It shows plain text files (.txt) and EPUB books "
     "from the \"books\" folder on the SD card, in UTF-8 or older Windows encodings, and remembers where you "
     "stopped in each one.\n\n"
     "Turning pages\n\n"
@@ -52,8 +54,9 @@ static const char s_welcome[] =
     "flash, to clear the faint ghost that e-ink builds up. You can change how often in custom/config.txt "
     "(full_every).\n\n"
     "Adding books\n\n"
-    "Copy .txt files into the books folder on the SD card, with a card reader or with stock's USB transfer mode. "
-    "Project Gutenberg (gutenberg.org) has tens of thousands of free books as \"Plain Text UTF-8\". Long file names "
+    "Copy .txt or .epub files into the books folder on the SD card, with a card reader or with USB file transfer. "
+    "Project Gutenberg (gutenberg.org) has tens of thousands of free books as EPUB or \"Plain Text UTF-8\". An EPUB "
+    "is converted to text the first time you open it, which takes a few seconds. Long file names "
     "and accented letters are fine.\n\n"
     "Sleep\n\n"
     "After a minute without input the device sleeps. The page stays on the screen, because e-ink needs no power to "
@@ -77,15 +80,28 @@ static const char s_welcome[] =
     "\xE2\x80\x9CYou want to tell me, and I have no objection to hearing it.\xE2\x80\x9D\n\n"
     "This was invitation enough.\n";
 
+#include "epub.inc"
+
+/* books are sorted by shown title: each entry of the sort is a title followed by its file name */
 static int name_cmp(const void *a, const void *b) { return strcasecmp((const char *)a, (const char *)b); }
 static bool ends_txt(const char *n)
 {
     const size_t l = strlen(n);
-    return l > 4 && !strcasecmp(n + l - 4, ".txt") && n[0] != '.';
+    return n[0] != '.' && ((l > 4 && !strcasecmp(n + l - 4, ".txt")) || is_epub(n));
+}
+/* the book's name to show: an EPUB's own title, else the file name without .txt or .epub */
+static void book_title(const char *name, char *t, size_t sz)
+{
+    for (int i = 0; s_titles && i < s_nbooks; i++)
+        if (!strcmp(s_books[i], name)) { strlcpy(t, s_titles[i], sz); return; }
+    strlcpy(t, name, sz);
+    char *dot = strrchr(t, '.');
+    if (dot && (!strcasecmp(dot, ".txt") || !strcasecmp(dot, ".epub"))) *dot = 0;
 }
 static int books_scan(void)
 {
     s_nbooks = 0;
+    free(s_titles); s_titles = NULL;               /* book_title() falls back to file names while scanning */
     if (!s_books) s_books = calloc(BOOKS_MAX, BOOK_NAME_MAX);
     if (!s_books || sd_mount() != ESP_OK) return -1;
     DIR *d = opendir(BOOKS_DIR);
@@ -100,7 +116,27 @@ static int books_scan(void)
         FILE *f = fopen(BOOKS_DIR "/Welcome.txt", "w");
         if (f) { fputs(s_welcome, f); fclose(f); strlcpy(s_books[s_nbooks++], "Welcome.txt", BOOK_NAME_MAX); }
     }
-    qsort(s_books, s_nbooks, BOOK_NAME_MAX, name_cmp);
+    /* titles (an EPUB's own, else the file name), then sort (title, file) pairs and split them back */
+    if (!s_titles) s_titles = calloc(BOOKS_MAX, BOOK_NAME_MAX);
+    if (!s_titles) { qsort(s_books, s_nbooks, BOOK_NAME_MAX, name_cmp); return s_nbooks; }
+    for (int i = 0; i < s_nbooks; i++)
+        if (!is_epub(s_books[i]) || !epub_title(s_books[i], s_titles[i], BOOK_NAME_MAX)) {
+            strlcpy(s_titles[i], s_books[i], BOOK_NAME_MAX);
+            char *dot = strrchr(s_titles[i], '.');
+            if (dot) *dot = 0;
+        }
+    char (*pair)[2 * BOOK_NAME_MAX] = malloc(s_nbooks * 2 * BOOK_NAME_MAX + 1);
+    if (!pair) { free(s_titles); s_titles = NULL; qsort(s_books, s_nbooks, BOOK_NAME_MAX, name_cmp); return s_nbooks; }
+    for (int i = 0; i < s_nbooks; i++) {
+        strlcpy(pair[i], s_titles[i], BOOK_NAME_MAX);
+        strlcpy(pair[i] + BOOK_NAME_MAX, s_books[i], BOOK_NAME_MAX);
+    }
+    qsort(pair, s_nbooks, 2 * BOOK_NAME_MAX, name_cmp);
+    for (int i = 0; i < s_nbooks; i++) {
+        strlcpy(s_titles[i], pair[i], BOOK_NAME_MAX);
+        strlcpy(s_books[i], pair[i] + BOOK_NAME_MAX, BOOK_NAME_MAX);
+    }
+    free(pair);
     return s_nbooks;
 }
 
@@ -250,8 +286,7 @@ static void rd_draw(const char *name, long off, long *next)
         }
     /* footer: title, progress bar, percentage */
     char t[BOOK_NAME_MAX];
-    strlcpy(t, name, sizeof(t));
-    t[strlen(t) - 4] = 0;                                  /* drop ".txt" */
+    book_title(name, t, sizeof(t));
     const int pct = s_bsize ? (int)((*next >= s_bsize ? 100 : (int64_t)off * 100 / s_bsize)) : 100;
     char p[16];
     snprintf(p, sizeof(p), "%d%%", pct);
@@ -448,8 +483,7 @@ enum { RM_BACK, RM_SIZE, RM_MARGINS, RM_GOTO, RM_BMK_ADD, RM_BMKS, RM_LIGHT, RM_
 static void draw_rmenu(const char *name, long off, int sel, const char *note)
 {
     char t[BOOK_NAME_MAX];
-    strlcpy(t, name, sizeof(t));
-    t[strlen(t) - 4] = 0;
+    book_title(name, t, sizeof(t));
     draw_header(t);
     long b[BMK_MAX];
     const int nb = bmk_list(name, b, BMK_MAX);
@@ -546,8 +580,9 @@ static long rd_menu(const char *name, long off)
 
 static void app_read(const char *name)
 {
-    char path[sizeof(BOOKS_DIR) + BOOK_NAME_MAX + 2];
-    snprintf(path, sizeof(path), "%s/%s", BOOKS_DIR, name);
+    char path[300];
+    if (is_epub(name)) { if (!epub_prepare(name, path, sizeof(path))) return; }
+    else snprintf(path, sizeof(path), "%s/%s", BOOKS_DIR, name);
     s_bf = fopen(path, "rb");
     if (!s_bf) return;
     fseek(s_bf, 0, SEEK_END);
@@ -619,8 +654,7 @@ static void lib_item(int i, bool sel)
     const int y = LIB_Y0 + (i % LIB_PER) * LIB_IH;
     if (sel) { fb_rect(20, y + 6, SCR_W - 40, LIB_IH - 12, L_LIGHT); fb_frame(20, y + 6, SCR_W - 40, LIB_IH - 12, 3, L_BLACK); }
     char t[BOOK_NAME_MAX];
-    strlcpy(t, s_books[i], sizeof(t));
-    t[strlen(t) - 4] = 0;
+    book_title(s_books[i], t, sizeof(t));
     font_text(&font_body, 44, y + 60, t, 3, SCR_W - 88);
 }
 static void lib_draw(int sel)
@@ -630,7 +664,7 @@ static void lib_draw(int sel)
         int y = 300;
         font_text_c(&font_body, SCR_W / 2, y, s_nbooks < 0 ? "No SD card found" : "No books yet", 3); y += 70;
         if (s_nbooks == 0) {
-            font_text_c(&font_small, SCR_W / 2, y, "Copy .txt files into the \"books\" folder", 2); y += 40;
+            font_text_c(&font_small, SCR_W / 2, y, "Copy .txt or .epub files into the \"books\" folder", 2); y += 40;
             font_text_c(&font_small, SCR_W / 2, y, "on the SD card, then open Books again.", 2);
         }
         draw_footer("POWER: back");

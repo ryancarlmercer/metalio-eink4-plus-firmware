@@ -23,7 +23,9 @@ including the dead ends, so the next person doesn't repeat them.
 | Touch (FT6336U) incl. the three printed keys below the screen | working |
 | Lato anti-aliased fonts, battery gauge, real-time clock | working |
 | Light sleep with button and touch wake, "Sleeping" screen | working |
-| Books: plain-text reader with saved positions | working |
+| Books: plain text and EPUB, with saved positions, text size, margins, go to and bookmarks | working |
+| Front light (brightness and warmth) | working |
+| USB file transfer (the SD card as a drive on your computer) and update from the SD card | working |
 | Clock and month calendar | working |
 | Dashboard: Wi-Fi (stock's saved network), time sync, weather and 7-day forecast | working |
 | Settings screen on the device, saved to `config.txt` | working |
