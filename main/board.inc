@@ -303,6 +303,46 @@ static void cfg_load(void)
     ESP_LOGI(TAG, "settings: %d entries from %s", s_cfg_n, CONFIG_PATH);
 }
 
+static void cfg_set(const char *key, const char *val)
+{
+    for (int i = 0; i < s_cfg_n; i++)
+        if (!strcmp(s_cfg[i].key, key)) { strlcpy(s_cfg[i].val, val, sizeof(s_cfg[0].val)); return; }
+    if (s_cfg_n == CFG_MAX) return;
+    strlcpy(s_cfg[s_cfg_n].key, key, sizeof(s_cfg[0].key));
+    strlcpy(s_cfg[s_cfg_n].val, val, sizeof(s_cfg[0].val));
+    s_cfg_n++;
+}
+/* Writes the settings back into config.txt, keeping its comments and layout: each "key = value" line
+ * gets the current value, and keys that had no line are added at the end. */
+static esp_err_t cfg_save(void)
+{
+    if (sd_mount() != ESP_OK) return ESP_FAIL;
+    FILE *in = fopen(CONFIG_PATH, "r");
+    FILE *out = fopen(CONFIG_PATH ".tmp", "w");
+    if (!out) { if (in) fclose(in); return ESP_FAIL; }
+    bool done[CFG_MAX] = { 0 };
+    char line[256];
+    while (in && fgets(line, sizeof(line), in)) {
+        const char *k = line;
+        while (*k == ' ' || *k == '\t') k++;
+        int hit = -1;
+        if (*k != '#')
+            for (int i = 0; i < s_cfg_n; i++) {
+                const size_t n = strlen(s_cfg[i].key);
+                if (!strncmp(k, s_cfg[i].key, n) && (k[n] == ' ' || k[n] == '\t' || k[n] == '=')) { hit = i; break; }
+            }
+        if (hit >= 0 && !done[hit]) { fprintf(out, "%s = %s\n", s_cfg[hit].key, s_cfg[hit].val); done[hit] = true; }
+        else if (hit < 0) fputs(line, out);
+    }
+    if (in) fclose(in);
+    for (int i = 0; i < s_cfg_n; i++) if (!done[i]) fprintf(out, "%s = %s\n", s_cfg[i].key, s_cfg[i].val);
+    if (fclose(out) != 0) { unlink(CONFIG_PATH ".tmp"); return ESP_FAIL; }
+    unlink(CONFIG_PATH);
+    if (rename(CONFIG_PATH ".tmp", CONFIG_PATH) != 0) return ESP_FAIL;
+    sdlog("settings saved");
+    return ESP_OK;
+}
+
 static void time_zone_setup(void)
 {
     const char *tz = cfg_get("tz", NULL);

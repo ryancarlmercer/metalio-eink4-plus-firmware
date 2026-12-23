@@ -7,6 +7,7 @@
 | Books | the plain-text reader |
 | Clock | large clock, date and a month calendar |
 | Dashboard | Wi-Fi: weather and upcoming calendar events |
+| Settings | change the settings below on the device; saved to `config.txt` |
 | Display test | grey levels and font samples |
 | About | firmware, battery, time and time zone, SD card, memory |
 | Boot stock firmware | saves a copy of this firmware to the SD card, then restarts into stock (see [DUAL-BOOT.md](DUAL-BOOT.md)) |
@@ -64,15 +65,20 @@ Dashboard wake on their own timers and keep their own screens.
 
 While asleep, the USB serial port stops working. To flash over USB, restart the device into stock first.
 
-## Settings: `custom/config.txt` on the SD card
+## Settings
 
-Written with comments on first start. Lines are `key = value`, and `#` starts a comment.
+**On the device:** Settings on the home menu lists each setting with its current value. VOL+ and VOL− move,
+and POWER or a tap steps to the next value. Weather location opens a number pad for latitude and longitude.
+Done (or the left key below the screen) saves to `config.txt` on the card, keeping its comments. Only the
+calendar address has to be edited on a computer.
+
+**In `custom/config.txt` on the SD card:** written with comments on first start. Lines are `key = value`, and `#` starts a comment.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `tz` | stock's UTC offset | POSIX time zone, e.g. `EST5EDT,M3.2.0,M11.1.0`, `GMT0BST,M3.5.0/1,M10.5.0`. Gives daylight saving, which stock's offset doesn't. |
 | `clock24` | 1 | 24-hour (1) or 12-hour (0) clock |
-| `week_start` | 0 | first day of the calendar week: 0 = Sunday, 1 = Monday |
+| `week_start` | 1 | first day of the calendar week: 1 = Monday, 0 = Sunday |
 | `lat`, `lon` | none | location for the weather |
 | `units` | c | `c` (°C, km/h) or `f` (°F, mph) |
 | `ics` | none | a private iCal (.ics) address. Anyone with it can read the calendar, so keep the file private. |

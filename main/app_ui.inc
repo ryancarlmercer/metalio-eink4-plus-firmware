@@ -84,27 +84,29 @@ static void draw_footer(const char *s)
 #include "reader.inc"
 #include "clock.inc"
 #include "dash.inc"
+#include "settings.inc"
 
 /* ---------------- home ---------------- */
 static const struct { const char *title, *sub; } s_home[] = {
     { "Books", "Read .txt books from the SD card" },
     { "Clock", "Time and calendar; sleeps between minutes" },
     { "Dashboard", "Weather and calendar over Wi-Fi" },
+    { "Settings", "Time zone, clock, weather, sleep" },
     { "Display test", "Grey levels and fonts" },
     { "About", "Battery, memory, storage" },
     { "Boot stock firmware", "Saves this firmware to SD, then restarts" },
 };
 #define HOME_N  ((int)(sizeof(s_home) / sizeof(s_home[0])))
 #define HOME_Y0 120
-#define HOME_IH 150
-enum { HOME_BOOKS, HOME_CLOCK, HOME_DASH, HOME_TEST, HOME_ABOUT, HOME_STOCK };
+#define HOME_IH 140
+enum { HOME_BOOKS, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_TEST, HOME_ABOUT, HOME_STOCK };
 
 static void home_item(int i, bool sel)
 {
     const int y = HOME_Y0 + i * HOME_IH;
     if (sel) { fb_rect(22, y + 10, SCR_W - 44, HOME_IH - 20, L_LIGHT); fb_frame(22, y + 10, SCR_W - 44, HOME_IH - 20, 3, L_BLACK); }
-    font_text(&font_title, 52, y + 76, s_home[i].title, 3, SCR_W - 100);
-    font_text(&font_small, 54, y + 116, s_home[i].sub, 2, SCR_W - 100);
+    font_text(&font_title, 52, y + 72, s_home[i].title, 3, SCR_W - 100);
+    font_text(&font_small, 54, y + 110, s_home[i].sub, 2, SCR_W - 100);
 }
 static void draw_home(int sel)
 {
@@ -366,6 +368,7 @@ void app_main(void)
         case HOME_BOOKS: app_books(); break;
         case HOME_CLOCK: app_clock(); break;
         case HOME_DASH: app_dashboard(); break;
+        case HOME_SETTINGS: app_settings(); break;
         case HOME_TEST: screen_test(); break;
         case HOME_ABOUT: screen_about(); break;
         }
