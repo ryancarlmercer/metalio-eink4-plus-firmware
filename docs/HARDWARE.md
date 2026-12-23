@@ -137,3 +137,22 @@ use it to pick a boot slot.
 8–15 EPD D0–D7 · 16 XCL · 17 XLE · 18 XOE · 19 MODE · 20 SD_D0 · (21–23 SD_D1–3) ·
 24 SD_CLK · 25 SD_CMD · 35 SPV · 36 USB_ANA_SW · 37 BORDER · 40 CKV · 55 CAM_MCLK ·
 58/59 UART · 61 BOOT
+
+## Shared interrupt line: GPIO2 = TCA9555 INT wired-AND with the accelerometer
+
+GPIO2 is not the button expander's alone. The SC7A20H accelerometer (I2C 0x19, or 0x18 if SDO is grounded;
+LIS3DH-style registers) has its INT1 wired-AND onto the same line (stock `config.h`, Plus board).
+Stock programs it for motion detection with a **latched** interrupt (CTRL_REG3 0x40, CTRL_REG5 0x08 LIR_INT1,
+CTRL_REG6 0x03 open-drain active low), and the registers survive an ESP reset. So once the device has been
+picked up, GPIO2 stays low with the TCA inputs unchanged (`a0 b7`), and a firmware that waits on GPIO2 for
+buttons never sleeps, or wakes at once.
+
+Fix used here (`accel_quiet()` in `main/board.inc`): AOI1_CFG 0x30 = 0, CTRL_REG3 0x22 = 0, CTRL_REG5 0x24 = 0,
+read AOI1_SRC 0x31 to clear the latch, CTRL_REG1 0x20 = 0x10 (stock avoids full power-down: it can clamp the
+line), CTRL_REG6 0x25 = 0x03 so INT1 stays open-drain and released when idle.
+
+Also seen while testing sleep: after `esp_light_sleep_start()` the chip's USB-Serial/JTAG port stays listed in
+Windows but stops answering (opening it fails with "A device attached to the system is not functioning"),
+so the serial log ends at the first sleep. The firmware therefore also writes sleep/wake/input events to
+`custom/log.txt` on the card.
+

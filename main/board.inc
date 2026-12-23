@@ -24,6 +24,7 @@
 
 static i2c_master_dev_handle_t s_touch, s_gauge, s_rtc;
 static bool s_touch_ok, s_gauge_ok, s_rtc_ok;
+static void sdlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 static esp_err_t reg_read_n(i2c_master_dev_handle_t d, uint8_t r, uint8_t *v, size_t n)
 {
@@ -37,6 +38,33 @@ static esp_err_t board_add(uint8_t addr, i2c_master_dev_handle_t *out, bool *ok)
     esp_err_t err = i2c_master_bus_add_device(s_bus, &dc, out);
     *ok = err == ESP_OK;
     return err;
+}
+
+/* ---------------- accelerometer: keep it off the shared interrupt line ----------------
+ * The SC7A20H accelerometer's INT1 is wired-AND with the TCA9555 INT on GPIO2 (stock config.h).
+ * Stock sets it to latch a motion interrupt (LIR_INT1) until AOI1_SRC is read, so after the device
+ * has been moved the line stays low and every "button" wake fires at once. We don't use motion:
+ * turn its interrupt off, clear the latch, and leave INT1 open-drain (released when idle). */
+static void accel_quiet(void)
+{
+    i2c_master_dev_handle_t a = NULL; bool ok = false; uint8_t addr = 0x19;
+    if (board_add(0x19, &a, &ok) != ESP_OK) { addr = 0x18; board_add(0x18, &a, &ok); }
+    if (!ok) { ESP_LOGW(TAG, "accelerometer: not found at 0x19 or 0x18"); return; }
+    const int before = gpio_get_level(GPIO_NUM_2);
+    uint8_t who = 0, src = 0, c3 = 0, c5 = 0, c6 = 0;
+    reg_read(a, 0x0F, &who); reg_read(a, 0x22, &c3); reg_read(a, 0x24, &c5); reg_read(a, 0x25, &c6);
+    reg_write(a, 0x30, 0x00);                          /* AOI1_CFG: no motion detection */
+    reg_write(a, 0x22, 0x00);                          /* CTRL_REG3: nothing routed to INT1 */
+    reg_write(a, 0x24, 0x00);                          /* CTRL_REG5: no latching */
+    reg_read(a, 0x31, &src);                           /* AOI1_SRC: reading clears a latched interrupt */
+    reg_write(a, 0x20, 0x10);                          /* CTRL_REG1: 1 Hz, axes off (stock: not full power-down) */
+    reg_write(a, 0x25, 0x03);                          /* CTRL_REG6: INT1 open-drain, active low: idle = released */
+    vTaskDelay(pdMS_TO_TICKS(2));
+    ESP_LOGW(TAG, "accelerometer @0x%02x (id 0x%02x): was CTRL3 %02x CTRL5 %02x CTRL6 %02x, AOI1_SRC %02x; GPIO2 %d -> %d",
+             addr, who, c3, c5, c6, src, before, gpio_get_level(GPIO_NUM_2));
+    sdlog("accelerometer @0x%02x quieted: was CTRL3 %02x CTRL5 %02x CTRL6 %02x, AOI1_SRC %02x; GPIO2 %d -> %d",
+          addr, c3, c5, c6, src, before, gpio_get_level(GPIO_NUM_2));
+    i2c_master_bus_rm_device(a);
 }
 
 /* ---------------- buttons ---------------- */
@@ -396,6 +424,8 @@ static event_t wait_event(int timeout_ms)
             const wake_t w = board_sleep(left);
             if (w == WAKE_NONE) { ESP_LOGE(TAG, "light sleep failed: staying awake"); s_sleep_after_s = 0; }
             if (w == WAKE_TIMER && esp_timer_get_time() >= deadline - 50000) return (event_t){ EV_TIMER, 0, 0 };
+            if (w == WAKE_INPUT && s_sleep_after_s > 0)       /* stay up a few seconds so the press or touch gets read */
+                s_last_input_us = esp_timer_get_time() - (int64_t)(s_sleep_after_s > 5 ? s_sleep_after_s - 5 : 0) * 1000000;
             continue;                                      /* input wake: poll it */
         }
         vTaskDelay(pdMS_TO_TICKS(15));
@@ -418,6 +448,7 @@ static void board_init(void)
     s_time_valid = rtc_load_system_time();
     cfg_load();
     sdlog("---- boot: custom firmware, reset reason %d", (int)esp_reset_reason());
+    accel_quiet();
     time_zone_setup();
     s_sleep_after_s = cfg_int("sleep_after", 60);
     s_last_input_us = esp_timer_get_time();
