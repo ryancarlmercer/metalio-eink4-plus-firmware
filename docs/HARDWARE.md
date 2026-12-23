@@ -138,6 +138,30 @@ use it to pick a boot slot.
 24 SD_CLK · 25 SD_CMD · 35 SPV · 36 USB_ANA_SW · 37 BORDER · 40 CKV · 55 CAM_MCLK ·
 58/59 UART · 61 BOOT
 
+## Touch, battery gauge, real-time clock (confirmed by the custom firmware)
+
+| Device | Address | What we use |
+|---|---|---|
+| FT6336U touch | 0x38, INT on GPIO5 (low while touched) | read 5 bytes from 0x02: touch count, XH (event in bits 7–6, `01` = up), XL, YH, YL. Coordinates are already portrait screen pixels (0–683 × 0–1215). G_MODE (0xA4) reads 0x00. |
+| Printed keys below the screen | part of the touch panel | report y ≈ 1600: HOME x ≈ 100, PREV x ≈ 200, NEXT x ≈ 300 (stock `config.h` TOUCH_VK_*) |
+| BQ27220 fuel gauge | 0x55 | state of charge 0x2C (%), voltage 0x08 (mV), current 0x0C (mA, signed) |
+| PCF8563 RTC | 0x51 | time registers from 0x02, BCD; seconds bit 7 = clock-integrity flag. Stock keeps **UTC** in it. |
+| SC7A20H accelerometer | 0x19 (0x18 alt) | not used; see the shared interrupt line below |
+
+## Stock's settings in NVS (read-only use)
+
+The custom firmware reads two of stock's settings and never writes stock's `nvs`:
+
+- **Time zone:** namespace `clock`, key `offset`, i32 seconds east of UTC (no daylight-saving rule).
+- **Wi-Fi networks:** namespace `wifi`, blob `config` = one flag byte, then JSON
+  `{"version":1,"networks":[{"ssid":"…","password":"…"}, …]}`. Older stock versions used string keys
+  `ssid`/`password`, `ssid1`/`password1`, …
+
+To make writing impossible rather than merely avoided: copy the `esp_partition_t` of `nvs`, set its
+`readonly` flag, and pass the copy to `nvs_flash_init_partition_ptr()`. Both the NVS page manager and the
+partition layer honour it. Also build with `CONFIG_ESP_WIFI_NVS_ENABLED=n` and
+`CONFIG_ESP_PHY_CALIBRATION_AND_DATA_STORAGE=n`, or the Wi-Fi driver writes its own keys there.
+
 ## Shared interrupt line: GPIO2 = TCA9555 INT wired-AND with the accelerometer
 
 GPIO2 is not the button expander's alone. The SC7A20H accelerometer (I2C 0x19, or 0x18 if SDO is grounded;

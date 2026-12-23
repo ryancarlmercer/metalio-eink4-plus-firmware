@@ -20,7 +20,14 @@ including the dead ends, so the next person doesn't repeat them.
 | Buttons (VOL+, VOL−, POWER via the TCA9555 expander) | working |
 | Dual boot with stock, switching from the device | working |
 | Self-copy to SD so stock always offers to switch back | working |
-| Proportional font, sleep/battery, touch, text reader, clock, Wi-Fi dashboard | in progress |
+| Touch (FT6336U) incl. the three printed keys below the screen | working |
+| Lato anti-aliased fonts, battery gauge, real-time clock | working |
+| Light sleep with button and touch wake, "Sleeping" screen | working |
+| Books: plain-text reader with saved positions | working |
+| Clock and month calendar | working |
+| Dashboard: Wi-Fi (stock's saved network), time sync, weather, iCal calendar | Wi-Fi and time sync tested; weather and calendar need settings |
+
+How to use it, the controls and the settings file: [docs/APPS.md](docs/APPS.md).
 
 ## Installing (no PC tools needed)
 
@@ -56,7 +63,8 @@ bring-up and diagnostic programs that got the panel working; they're kept as ref
 
 | File | What's in it |
 |---|---|
-| [docs/HARDWARE.md](docs/HARDWARE.md) | chip, pin map, I²C devices, expander ports, buttons, SD card |
+| [docs/APPS.md](docs/APPS.md) | using the firmware: home menu, Books, Clock, Dashboard, sleep, `config.txt` |
+| [docs/HARDWARE.md](docs/HARDWARE.md) | chip, pin map, I²C devices, expander ports, buttons, touch, battery, RTC, the shared interrupt line, stock settings in NVS |
 | [docs/DISPLAY.md](docs/DISPLAY.md) | how the e-ink panel is driven: power, timing, frame start, pixel format, greys, partial updates |
 | [docs/DUAL-BOOT.md](docs/DUAL-BOOT.md) | flash layout, boot slots, the SD-card switch, and the approaches that don't work |
 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | build flags, flashing over USB safely, capturing logs, read-only JTAG on stock |
@@ -76,3 +84,5 @@ bring-up and diagnostic programs that got the panel working; they're kept as ref
 
 MIT, see [LICENSE](LICENSE). The stock firmware is © CloudZao and published by them under MIT at
 <https://github.com/CloudZao/Metalio-E-INK4-Plus>; none of it is copied here.
+The Lato typeface (`fonts/`, rendered into `main/fonts.c` by `tools/mkfont.py`) is by Łukasz Dziedzic,
+under the SIL Open Font License 1.1 (`fonts/Lato-OFL.txt`).
