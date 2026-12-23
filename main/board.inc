@@ -260,7 +260,7 @@ static void sdlog(const char *fmt, ...)
 }
 
 /* config.txt: "key = value" lines, '#' starts a comment */
-#define CFG_MAX 16
+#define CFG_MAX 28                          /* 19 settings so far; more than this are not kept */
 static struct { char key[16]; char val[200]; } s_cfg[CFG_MAX];
 static int s_cfg_n;
 static const char *cfg_get(const char *key, const char *def)
@@ -697,6 +697,7 @@ static void board_init(void)
              s_btn_idle, cfg1, s_touch_ok ? "ok" : "MISSING", s_gauge_ok ? "ok" : "MISSING", bt.soc, bt.mv, bt.ma, s_rtc_ok ? "ok" : "MISSING");
     s_time_valid = rtc_load_system_time();
     cfg_load();
+    vcom_set(cfg_int("vcom", VCOM_MV));
     if (cfg_get("ics", NULL)) {                            /* the calendar feature is gone: don't keep the private link */
         for (int i = 0; i < s_cfg_n; i++) if (!strcmp(s_cfg[i].key, "ics")) { s_cfg[i] = s_cfg[--s_cfg_n]; break; }
         ESP_LOGW(TAG, "removed the calendar address from config.txt: %s", esp_err_to_name(cfg_save()));

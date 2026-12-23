@@ -211,6 +211,7 @@ be set on the device.
 | `read_margins` | normal | reader margins: `narrow`, `normal`, `wide` |
 | `read_orient` | portrait | reader page: `portrait`, `left` (landscape, keys on the left), `right`, `auto` (turns with the device) |
 | `opds_url` | none | address of your own OPDS catalogue, for Free books > My library |
+| `vcom` | 1200 | screen voltage (VCOM) in mV: 1200, 1600 or 2000, the levels of stock's "Black depth"; anything else counts as 1200. Not shown to reduce the greying of white areas; changes how dark blacks and greys look |
 | `title` | Custom firmware | the title at the top of the home screen (Settings has a keyboard for it) |
 
 Other files the firmware keeps in `custom/`: `progress.txt` (reading positions), `bookmarks.txt` (byte offset and book name per line), `screen.bin` (the screen

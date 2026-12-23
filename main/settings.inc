@@ -36,6 +36,8 @@ static const char *const s_rmarg_names[] = { "Narrow", "Normal", "Wide" };
 static const char *const s_rmarg_vals[] = { "narrow", "normal", "wide" };
 static const char *const s_orient_names[] = { "Portrait", "Landscape, keys on the left", "Landscape, keys on the right", "Turns with the device" };
 static const char *const s_orient_vals[] = { "portrait", "left", "right", "auto" };
+static const char *const s_vcom_names[] = { "1.20 V (normal)", "1.60 V", "2.00 V" };      /* stock's "Black depth" levels */
+static const char *const s_vcom_vals[] = { "1200", "1600", "2000" };
 static const char *const s_refr_names[] = { "Every 15 minutes", "Every 30 minutes", "Every hour", "Every 2 hours" };
 static const char *const s_refr_vals[] = { "15", "30", "60", "120" };
 
@@ -57,6 +59,7 @@ static const opt_t s_opts[] = {
     OPT("read_orient", "Reader: page", "portrait", s_orient),
     OPT("full_every", "Reader: full refresh", "8", s_full),
     OPT("refresh", "Dashboard: refresh", "30", s_refr),
+    OPT("vcom", "Screen voltage", "1200", s_vcom),          /* each change redraws the whole screen with it */
 };
 #define OPT_N   ((int)(sizeof(s_opts) / sizeof(s_opts[0])))
 #define SET_N   (OPT_N + 1)                                 /* + "Done" */
@@ -277,6 +280,7 @@ static void settings_apply(void)
     s_sleep_after_s = cfg_int("sleep_after", 60);
     s_off_after_s = cfg_int("off_after", 60) * 60;
     s_sleep_screen_on = cfg_int("sleep_screen", 1) != 0;
+    vcom_set(cfg_int("vcom", VCOM_MV));
 }
 
 static void app_settings(void)
@@ -338,9 +342,12 @@ static void app_settings(void)
         const int k = opt_index(o);
         cfg_set(o->key, o->vals[(k + 1) % o->n]);
         changed = true;
-        if (!strcmp(o->key, "tz") || !strcmp(o->key, "clock24")) settings_apply();   /* the header clock changes too */
-        (void)old;
-        partial_prepare(0, 0, SCR_W, SET_Y0 + (act % SET_PER + 1) * SET_IH);
+        if (!strcmp(o->key, "vcom")) { settings_apply(); redraw = true; continue; }  /* seen at once, on the whole screen */
+        const bool hdr = !strcmp(o->key, "tz") || !strcmp(o->key, "clock24");        /* the header clock changes too */
+        if (hdr) settings_apply();
+        const int r0 = (old < act ? old : act) % SET_PER, r1 = (old > act ? old : act) % SET_PER;
+        const int y0 = hdr ? 0 : SET_Y0 + r0 * SET_IH;      /* only the rows that change: a small region needs little RAM */
+        partial_prepare(0, y0, SCR_W, SET_Y0 + (r1 + 1) * SET_IH - y0);
         draw_settings(sel);
         partial_show();
     }

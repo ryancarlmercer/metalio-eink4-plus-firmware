@@ -86,7 +86,10 @@ static const char *TAG = "epd-powered";
 #define TPS_REG_INT2    0x08
 #define TPS_REG_PG      0x0F
 #define TPS_REG_REVID   0x10
-#define VCOM_MV         1200          /* the stock firmware's value for this panel */
+#define VCOM_MV         1200          /* stock's default when the unit has no calibrated value */
+static int s_vcom_mv = VCOM_MV;       /* used from the next power-on */
+/* Only the three levels stock offers ("Black depth", epd_refresh.cc kBlackDepthMv); anything else = the default. */
+static void __attribute__((unused)) vcom_set(int mv) { s_vcom_mv = mv == 1600 || mv == 2000 ? mv : VCOM_MV; }
 
 #define WIDTH       1216
 #define HEIGHT      684
@@ -253,14 +256,15 @@ static esp_err_t power_on(void)
         if (err != ESP_OK) vTaskDelay(pdMS_TO_TICKS(10));
     }
     ESP_RETURN_ON_ERROR(err, TAG, "TPS65185 not responding after WAKEUP");
-    uint16_t v = VCOM_MV / 10;
+    const int want_mv = s_vcom_mv;
+    uint16_t v = want_mv / 10;
     ESP_RETURN_ON_ERROR(reg_write(s_tps, TPS_REG_VCOM1, v & 0xFF), TAG, "vcom1");
     ESP_RETURN_ON_ERROR(reg_write(s_tps, TPS_REG_VCOM2, (v >> 8) & 0x01), TAG, "vcom2");
     uint8_t vc1 = 0, vc2 = 0;
     reg_read(s_tps, TPS_REG_VCOM1, &vc1);
     reg_read(s_tps, TPS_REG_VCOM2, &vc2);
     int vcom_rb = ((vc2 & 1) << 8 | vc1) * 10;
-    ESP_RETURN_ON_FALSE(vcom_rb == VCOM_MV, ESP_ERR_INVALID_RESPONSE, TAG, "VCOM read back %d mV, wanted %d", vcom_rb, VCOM_MV);
+    ESP_RETURN_ON_FALSE(vcom_rb == want_mv, ESP_ERR_INVALID_RESPONSE, TAG, "VCOM read back %d mV, wanted %d", vcom_rb, want_mv);
 
     ESP_RETURN_ON_ERROR(tca_out0(s_out0 | TCA_P0_PWRUP), TAG, "pwrup");
     uint8_t pg = 0;

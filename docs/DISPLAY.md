@@ -50,8 +50,10 @@ P7 PWR_GOOD (input). Port 0 bit 5 (SCR_EN) is already on when stock hands over.
 
 Power on (as stock):
 1. WAKEUP high, wait for the TPS65185 to answer on I²C.
-2. VCOM = **1200 mV** (registers 0x03/0x04, in 10 mV steps); read it back. *stock value for this unit;
-   VCOM is set per panel at the factory, so other units may differ.*
+2. VCOM = **1200 mV** (registers 0x03/0x04, in 10 mV steps); read it back. *Stock's default. Stock first
+   asks the Bluetooth chip for a per-unit value (`AT+RDATA=470`); on our unit that record is not usable, and
+   stock falls back to its "Black depth" levels, 1200 / 1600 / 2000 mV. Settings > Screen voltage offers the
+   same three. White areas can turn grey after many partial updates; whether another level helps is not known.*
 3. PWRUP high, poll PG register 0x0F until `(pg & 0xFA) == 0xFA`.
 4. **ENABLE (0x01) = 0x3F**. *stock* writes this after power good; bit 5 (V3P3_EN) powers the panel's driver
    chips. Without it nothing we drove was visible.
