@@ -23,6 +23,9 @@ static const char *const s_units_vals[] = { "f", "c" };
 static const char *const s_sleep_names[] = { "After 1 minute", "After 2 minutes", "After 5 minutes", "After 10 minutes",
                                              "After 15 minutes", "After 30 minutes", "Never" };
 static const char *const s_sleep_vals[] = { "60", "120", "300", "600", "900", "1800", "0" };
+static const char *const s_off_names[] = { "After 15 minutes unused", "After 30 minutes unused", "After 1 hour unused",
+                                           "After 2 hours unused", "After 4 hours unused", "Never" };
+static const char *const s_off_vals[] = { "15", "30", "60", "120", "240", "0" };
 static const char *const s_onoff_names[] = { "On", "Off" };
 static const char *const s_onoff_vals[] = { "1", "0" };
 static const char *const s_full_names[] = { "Every 4 pages", "Every 6 pages", "Every 8 pages", "Every 10 pages",
@@ -47,6 +50,7 @@ static const opt_t s_opts[] = {
     { "lat", "Weather location", NULL, 0, NULL, NULL },     /* opens the number pad */
     OPT("sleep_after", "Sleep", "60", s_sleep),
     OPT("sleep_screen", "\"Sleeping\" screen", "1", s_onoff),
+    OPT("off_after", "Power off", "60", s_off),
     OPT("read_size", "Reader: text size", "m", s_rsize),
     OPT("read_margins", "Reader: margins", "normal", s_rmarg),
     OPT("full_every", "Reader: full refresh", "8", s_full),
@@ -250,6 +254,7 @@ static void settings_apply(void)
     time_zone_setup();
     s_clock24 = cfg_int("clock24", 1);
     s_sleep_after_s = cfg_int("sleep_after", 60);
+    s_off_after_s = cfg_int("off_after", 60) * 60;
     s_sleep_screen_on = cfg_int("sleep_screen", 1) != 0;
 }
 

@@ -11,7 +11,7 @@
 | Front light | in Settings (and the reader menu): brightness and warmth. Tapping the title bar of the home screen turns the light on or off |
 | USB file transfer | the SD card appears as a drive on your computer (copy books, `update.bin`, edit `config.txt`). Eject it on the computer, then press POWER |
 | Update from SD card | installs `update.bin` from the top folder of the card (see below) |
-| About | firmware, battery, time and time zone, SD card, memory. VOL+ there opens the display test (grey levels, fonts) |
+| About | battery (charge, voltage, current, temperature, capacity, health, cycles, time to full, use per day and days left), firmware, time and time zone, SD card, memory. Tapping the battery at the top right of the home screen opens it too. VOL+ there opens the display test (grey levels, fonts) |
 | Power off | switches the device off (as stock does: TCA9555 P13 pulsed 15 times). Hold POWER to turn it on; it comes back to this firmware |
 | Boot stock firmware | saves a copy of this firmware to the SD card, then restarts into stock (see [DUAL-BOOT.md](DUAL-BOOT.md)) |
 
@@ -110,6 +110,15 @@ come back and flashing works again without a restart. The device also stays awak
 COM port open; Windows suspends a port nobody has open, so plugged in alone is not enough to keep it awake.
 The front light is switched off during sleep, and a timed wait with the light on stays awake instead.
 
+**Auto power-off.** After `off_after` minutes without a button press or touch (default 60), the sleeping
+device wakes on a timer and switches itself off, showing "Powered off". Hold POWER to start it again; it
+comes back to this firmware. The Clock and the Dashboard never power off. On USB or charger power the power
+chip may keep it on; then it shows "Still on" and doesn't try again until the next input.
+
+**Battery use.** Around each sleep (at most every 15 minutes) the firmware adds a line to
+`custom/battery.csv`: unix time, percent, mV, mA. About uses the log since the last charge (at least 2 hours
+of it) to show the percent used per day and the days left at that rate.
+
 ## Settings
 
 **On the device:** Settings on the home menu lists each setting with its current value. VOL+ and VOL− move,
@@ -129,6 +138,7 @@ be set on the device.
 | `refresh` | 30 | minutes between Dashboard refreshes |
 | `full_every` | 8 | reader page turns between full refreshes |
 | `sleep_after` | 60 | seconds without input before sleeping; 0 = never |
+| `off_after` | 60 | minutes without input before powering off (15, 30, 60, 120, 240); 0 = never |
 | `sleep_screen` | 1 | show the "Sleeping" screen (1) or leave the last screen up (0) |
 | `light` | 0 | front light brightness, 0–100 (0 = off) |
 | `light_warmth` | 50 | 0 = all cool LEDs, 100 = all warm, 50 = both fully |

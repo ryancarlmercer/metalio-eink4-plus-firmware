@@ -471,7 +471,27 @@ typedef enum { EV_NONE, EV_UP, EV_DOWN, EV_SELECT, EV_TAP, EV_SWIPE_L, EV_SWIPE_
 typedef struct { ev_type_t type; int x, y; } event_t;
 
 static int s_sleep_after_s = 60;
+static int s_off_after_s = 3600;                           /* asleep this long without input: power off (0 = never) */
+static void (*s_auto_off)(void);                           /* app_ui's power off; returns only if still on */
 static int64_t s_last_input_us;
+static bool s_off_failed;                                 /* power off didn't work: don't retry until input */
+
+/* custom/battery.csv: "unix time,percent,mV,mA" at most every 15 minutes, written around sleeps, so the
+ * battery screen can work out how fast the charge goes */
+#define BATTERY_LOG CUSTOM_DIR "/battery.csv"
+static void battery_log(void)
+{
+    static int64_t last = -1;
+    const int64_t now = esp_timer_get_time();
+    if (!s_card || !s_time_valid || (last >= 0 && now - last < 15LL * 60 * 1000000)) return;
+    const battery_t b = battery_read();
+    if (!b.ok) return;
+    FILE *f = fopen(BATTERY_LOG, "a");
+    if (!f) return;
+    fprintf(f, "%lld,%d,%d,%d\n", (long long)time(NULL), b.soc, b.mv, b.ma);
+    fclose(f);
+    last = now;
+}
 
 static event_t touch_poll(void)
 {
@@ -550,7 +570,7 @@ static event_t wait_event(int timeout_ms)
             e.type = b == BTN_UP ? EV_UP : b == BTN_DOWN ? EV_DOWN : b == BTN_SELECT ? EV_SELECT : EV_NONE;
         }
         const int64_t now = esp_timer_get_time();
-        if (e.type != EV_NONE) { s_last_input_us = now; sdlog("input %d (%d,%d)", e.type, e.x, e.y); return e; }
+        if (e.type != EV_NONE) { s_last_input_us = now; s_off_failed = false; sdlog("input %d (%d,%d)", e.type, e.x, e.y); return e; }
         if (now >= deadline) return (event_t){ EV_TIMER, 0, 0 };
         /* Plugged into a computer: stay awake. Light sleep would kill the USB serial port (logs, flashing). */
         if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000 && usb_serial_jtag_is_connected()) {
@@ -565,13 +585,35 @@ static event_t wait_event(int timeout_ms)
         }
         if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000) {
             const int64_t left = deadline == INT64_MAX ? 0 : deadline - now;
+            /* sleeping until input: wake on a timer to power off once idle for off_after (never for the clock's
+             * or dashboard's timed sleeps) */
+            const bool may_off = left == 0 && s_off_after_s > 0 && s_auto_off && !s_off_failed;
+            int64_t max_us = left;
+            if (may_off) {
+                max_us = (int64_t)s_off_after_s * 1000000 - (now - s_last_input_us);
+                if (max_us < 1000000) max_us = 1000000;
+            }
+            battery_log();
             fl_output(0);                                  /* dark while asleep; back on below */
             /* the sleep screen only for sleeping until input: not for the clock's or dashboard's timed sleeps */
             const bool screen = left == 0 && s_sleep_screen_on && s_sleep_screen && s_sleep_screen(true);
             const int64_t slept0 = esp_timer_get_time();
-            const wake_t w = board_sleep(left);
+            const wake_t w = board_sleep(max_us);
+            if (may_off && w == WAKE_TIMER && esp_timer_get_time() - s_last_input_us >= (int64_t)s_off_after_s * 1000000 - 2000000) {
+                sdlog("idle %d min: powering off", s_off_after_s / 60);
+                battery_log();
+                s_auto_off();                              /* returns only if the power stayed on (USB power) */
+                s_off_failed = true;
+                fl_output(s_fl_bright);
+                usj_reconnect();
+                if (screen) s_sleep_screen(false);
+                input_drain();
+                s_last_input_us = esp_timer_get_time();
+                continue;
+            }
             fl_output(s_fl_bright);
             if (esp_timer_get_time() - slept0 > 2000000) usj_reconnect();
+            battery_log();
             if (screen) {
                 if (w == WAKE_NONE) { ESP_LOGE(TAG, "light sleep failed: staying awake"); s_sleep_after_s = 0; }
                 s_sleep_screen(false);
@@ -613,6 +655,7 @@ static void board_init(void)
     accel_quiet();
     time_zone_setup();
     s_sleep_after_s = cfg_int("sleep_after", 60);
+    s_off_after_s = cfg_int("off_after", 60) * 60;
     s_sleep_screen_on = cfg_int("sleep_screen", 1) != 0;
     s_fl_ok = true;                                        /* LEDC is set up on first use */
     fl_set(cfg_int("light", 0), cfg_int("light_warmth", 50));

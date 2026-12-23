@@ -121,6 +121,56 @@ static void draw_home(int sel)
     draw_footer("VOL+ / VOL-: move    POWER: open    or tap");
 }
 
+/* ---------------- battery ----------------
+ * BQ27220 standard commands, and the rate of use worked out from custom/battery.csv (board.inc) */
+static int gauge16(uint8_t reg, bool sign)
+{
+    uint8_t v[2];
+    if (!s_gauge_ok || reg_read_n(s_gauge, reg, v, 2) != ESP_OK) return -1;
+    return sign ? (int16_t)(v[0] | v[1] << 8) : (v[0] | v[1] << 8);
+}
+/* percent used per day since the last charge, from the log; false if there isn't enough yet */
+static bool battery_rate(float *pct_day, float *hours)
+{
+    FILE *f = fopen(BATTERY_LOG, "r");
+    if (!f) return false;
+    long long t, t0 = 0, t1 = 0;
+    int soc, mv, ma, s0 = -1, s1 = -1, prev = -1;
+    char line[64];
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "%lld,%d,%d,%d", &t, &soc, &mv, &ma) != 4) continue;
+        if (s0 < 0 || soc > prev || ma > 30 || t < t1) { t0 = t; s0 = soc; }   /* charging: start over */
+        t1 = t; s1 = soc; prev = soc;
+    }
+    fclose(f);
+    *hours = (t1 - t0) / 3600.0f;
+    if (s0 < 0 || *hours < 2 || s0 - s1 < 1) return false;
+    *pct_day = (s0 - s1) / *hours * 24;
+    return true;
+}
+static void battery_lines(int *py)
+{
+    char s[96];
+    int y = *py;
+    #define BLINE(...) do { snprintf(s, sizeof(s), __VA_ARGS__); font_text(&font_body, 34, y, s, 3, SCR_W - 68); y += 50; } while (0)
+    const battery_t bt = battery_read();
+    if (!bt.ok) { BLINE("Battery gauge not found"); *py = y; return; }
+    const int temp = gauge16(0x06, false), rem = gauge16(0x10, false), full = gauge16(0x12, false);
+    const int tte = gauge16(0x16, false), ttf = gauge16(0x18, false), cyc = gauge16(0x2A, false), soh = gauge16(0x2E, false);
+    BLINE("Battery %d%%, %s", bt.soc, bt.ma > 20 ? "charging" : bt.ma < -5 ? "in use" : "not charging");
+    BLINE("%d.%02d V, %d mA, %d.%d \xC2\xB0" "C", bt.mv / 1000, bt.mv % 1000 / 10, bt.ma, (temp - 2731) / 10, abs(temp - 2731) % 10);
+    if (rem >= 0 && full > 0) BLINE("%d of %d mAh, health %d%%, %d cycles", rem, full, soh, cyc);
+    if (bt.ma > 20 && ttf > 0 && ttf < 65535) BLINE("Full in %d h %02d min", ttf / 60, ttf % 60);
+    else if (bt.ma < -5 && tte > 0 && tte < 65535) BLINE("At this draw (awake): %d h %02d min left", tte / 60, tte % 60);
+    float rate, hours;
+    if (battery_rate(&rate, &hours)) {
+        BLINE("Use: %.1f%% a day (over %.0f h)", rate, hours);
+        if (rate > 0.1f) BLINE("About %.0f days left at that rate", bt.soc / rate);
+    } else BLINE("Use per day: not enough data yet");
+    #undef BLINE
+    *py = y + 10;
+}
+
 /* ---------------- about ---------------- */
 static void screen_test(void);
 static void screen_about(void)
@@ -134,8 +184,7 @@ static void screen_about(void)
     LINE("Firmware %s, built %s", d->project_name, d->date);
     const esp_partition_t *run = esp_ota_get_running_partition();
     LINE("Running from %s; stock is in ota_0", run ? run->label : "?");
-    const battery_t bt = battery_read();
-    if (bt.ok) LINE("Battery %d%%, %d mV, %d mA", bt.soc, bt.mv, bt.ma); else LINE("Battery gauge not found");
+    battery_lines(&y);
     if (s_time_valid) {
         const time_t now = time(NULL); struct tm t; localtime_r(&now, &t);
         LINE("Time %04d-%02d-%02d %02d:%02d (%s)", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, getenv("TZ"));
@@ -415,6 +464,7 @@ static esp_err_t app_init(void)
     ESP_RETURN_ON_ERROR(pu_alloc(), TAG, "partial update tables");
     board_init();
     s_sleep_screen = sleep_screen;
+    s_auto_off = power_off_device;
     s_clock24 = cfg_int("clock24", 1);
     /* dry frames with panel power off: bus timing, then each row conversion, before anything is powered */
     fb_fill(L_WHITE);
@@ -474,6 +524,7 @@ void app_main(void)
             partial_show();
             continue;
         }
+        if (e.type == EV_TAP && e.y < HOME_Y0 && e.x > SCR_W - 230) { screen_about(); redraw = true; continue; }   /* battery: About */
         if (e.type == EV_TAP && e.y < HOME_Y0) { fl_toggle(); continue; }      /* title bar: front light on/off */
         if (e.type == EV_SELECT) open = sel;
         else if (e.type == EV_TAP && e.y >= HOME_Y0 && (e.y - HOME_Y0) / HOME_IH < HOME_N) open = (e.y - HOME_Y0) / HOME_IH;
