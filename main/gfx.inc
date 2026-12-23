@@ -21,7 +21,8 @@ enum { L_WHITE = 0, L_LIGHT = 1, L_DARK = 2, L_BLACK = 3 };
 static const int s_level_frames[4] = { 0, 2, 4, 10 };
 
 /* ---------------- framebuffer ---------------- */
-#define FB_CHUNKS 6                         /* the 208 KB framebuffer in 6 pieces: easier to fit in a fragmented heap */
+#define FB_CHUNKS 36                        /* the 208 KB framebuffer in 5.8 KB pieces (19 rows): after Wi-Fi the heap is in
+                                             * pieces too, and six 35 KB ones didn't fit in 298 KB free (2026-12-23) */
 static uint8_t *s_fb_half[FB_CHUNKS];
 static uint8_t *s_fbrow[HEIGHT];
 static DRAM_ATTR uint8_t s_lut[APP_DRAW][256];

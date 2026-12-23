@@ -86,6 +86,10 @@ static void net_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) xEventGroupSetBits(s_net_ev, NET_GOT_IP);
 }
 
+/* Wi-Fi leaves small allocations scattered over the heap. One big block held while it runs stays whole, so the
+ * EPUB converter (32 KB + 16 KB + 16 KB pieces) still fits afterwards. */
+#define WIFI_HOLD (72 * 1024)
+static void *s_wifi_hold;
 static void wifi_off(void)
 {
     if (!s_wifi_on) return;
@@ -100,7 +104,9 @@ static void wifi_off(void)
     vTaskDelay(pdMS_TO_TICKS(50));
     esp_wifi_deinit();
     s_wifi_on = false;
-    ESP_LOGI(TAG, "wifi off, heap free %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
+    free(s_wifi_hold); s_wifi_hold = NULL;
+    ESP_LOGI(TAG, "wifi off, heap free %u, largest block %u, lowest ever %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
 }
 
 /* the long-lived network objects are created at start-up, before the framebuffer, so they don't split the
@@ -172,10 +178,11 @@ static bool wifi_known(const char *ssid, char *pass, size_t sz)
 static esp_err_t wifi_start(void)
 {
     if (s_wifi_on) return ESP_OK;
+    if (!s_wifi_hold && heap_caps_get_free_size(MALLOC_CAP_INTERNAL) > 260 * 1024) s_wifi_hold = malloc(WIFI_HOLD);
     wifi_init_config_t wc = WIFI_INIT_CONFIG_DEFAULT();
     wc.nvs_enable = 0;                                     /* never touch stock's NVS */
     esp_err_t err = esp_wifi_init(&wc);
-    if (err != ESP_OK) return err;
+    if (err != ESP_OK) { free(s_wifi_hold); s_wifi_hold = NULL; return err; }
     s_wifi_on = true;
     esp_netif_dhcpc_start(s_sta);                          /* stopped by wifi_off(); starts once the link is up */
     esp_wifi_set_storage(WIFI_STORAGE_RAM);

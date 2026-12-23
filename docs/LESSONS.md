@@ -46,12 +46,22 @@ In rough order of how long each took to find. Details are in the other docs.
     disconnect event makes lwIP release the DHCP lease from its own task, after the driver was freed (a load
     fault in `wifi_transmit_wrap`). Call `esp_netif_dhcpc_stop()` first, wait for the disconnect event, then
     stop and deinit (and `esp_netif_dhcpc_start()` again before the next connect).
-18. After a crash (panic restart) into stock, stock failed to start its PSRAM and kept restarting until the
-    device was switched off and on. An ordinary restart into stock (Boot stock firmware) doesn't do this.
+18. **Stock can fail to start after a software restart.** Twice, stock logged "PSRAM chip is not connected",
+    aborted and kept restarting until the device was switched off and on: once after a panic, once after an
+    ordinary `esp_restart()`. Both came after Wi-Fi use; other plain restarts were fine, and the cause wasn't
+    found. Resetting the whole chip instead (LP watchdog, `WDT_STAGE_ACTION_RESET_RTC`) started stock normally the
+    one time it has been tried after Wi-Fi. And a crash now restarts this firmware, not stock.
+19. **Free memory isn't usable memory.** After Wi-Fi 298 KB was free, but in pieces of 31 KB at most, so a
+    framebuffer in six 35 KB pieces couldn't be allocated. It is now 36 pieces of 19 rows, and a 72 KB block is
+    held while Wi-Fi runs and freed afterwards, which leaves a 74–80 KB piece. Log the largest free block, not
+    just the total.
+20. **Add up what a feature needs against what is free when it runs**, not at start-up. "Not enough memory" on
+    some EPUBs had nothing to do with those books: converting takes 92 KB, and the open library had taken 23 KB.
+    An e-ink panel keeps its picture without a framebuffer, so its 208 KB can be lent out.
 
 ## Method that worked
 
 - Check every new driver with the panel power **off** first (frame time, rows filled, CKV pulse count),
   then do short powered runs with a watchdog and power-off on every path.
-- Each test build returns the boot slot to stock at start-up, so any failure lands in stock.
+- The early test builds returned the boot slot to stock at start-up, so any failure landed in stock (but see 18).
 - Photograph the screen after each powered test and compare with what the pattern should be.

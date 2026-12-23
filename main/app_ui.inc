@@ -9,8 +9,9 @@
  *   clock.inc   Clock: big time and month calendar, sleeps between minutes
  *   dash.inc    Dashboard: weather and calendar over Wi-Fi
  *
- * Home menu: VOL+/VOL- move, POWER opens, or tap an item. Any reset boots stock (the boot slot is set back
- * at start-up); "Boot stock firmware" first saves this firmware to the SD card so stock offers to switch back.
+ * Home menu: VOL+/VOL- move, POWER opens, or tap an item. A reset or crash restarts this firmware (the boot slot
+ * stays here; three crashes in a row hand over to stock, see crash_guard); "Boot stock firmware" first saves this
+ * firmware to the SD card so stock offers to switch back.
  */
 #include "esp_chip_info.h"
 #include <unistd.h>
@@ -489,7 +490,6 @@ static void power_off_device(void)
     }
     /* still running (e.g. the power chip keeps it on while USB power is connected): carry on */
     ESP_LOGW(TAG, "power off: still on after the pulses");
-    return_to_stock();
     sd_mount();
     sdlog("power off: still on after the pulses");
     draw_message("Still on", "The device did not switch off.", "It may stay on while plugged in.");
@@ -551,12 +551,55 @@ static esp_err_t app_init(void)
 }
 
 #if !defined(POWERED_PARTIAL) && !defined(POWERED_PORDER)
+/* After a crash, the automatic restart used to go to stock (the boot slot was set to stock at start-up), and
+ * stock then failed to start its PSRAM and kept restarting until the device was switched off (2026-12-23).
+ * Now the boot slot stays on this firmware and a crash restarts it. If it crashes 3 times in a row, each
+ * within a minute of starting, it hands over to stock (see restart_into_stock).
+ * The count lives in RTC memory, which keeps its contents across restarts but not across power off. */
+#define CRASH_MAGIC 0x6d43724bu
+static RTC_NOINIT_ATTR uint32_t s_crash_magic, s_crashes, s_gave_up;   /* s_gave_up: we stopped on an error ourselves */
+/* Stock can fail to start its PSRAM ("PSRAM chip is not connected") after esp_restart(), and then restarts forever.
+ * So hand over with the LP watchdog's reset of the whole chip, the nearest thing to switching it off and on. */
+static void restart_into_stock(void)
+{
+    return_to_stock();
+    wdt_hal_init(&s_rwdt, WDT_RWDT, 0, false);
+    wdt_hal_write_protect_disable(&s_rwdt);
+    wdt_hal_config_stage(&s_rwdt, WDT_STAGE0, (uint32_t)((uint64_t)300 * rtc_clk_slow_freq_get_hz() / 1000), WDT_STAGE_ACTION_RESET_RTC);
+    wdt_hal_enable(&s_rwdt);
+    wdt_hal_feed(&s_rwdt);
+    wdt_hal_write_protect_enable(&s_rwdt);
+    vTaskDelay(pdMS_TO_TICKS(3000));
+    esp_restart();                                         /* only if the watchdog didn't */
+}
+static void crash_ok(void *arg) { s_crashes = 0; }
+static void crash_guard(void)
+{
+    const esp_reset_reason_t r = esp_reset_reason();
+    const bool crash = r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT
+        || (r == ESP_RST_SW && s_crash_magic == CRASH_MAGIC && s_gave_up == CRASH_MAGIC);
+    s_gave_up = 0;
+    if (s_crash_magic != CRASH_MAGIC) { s_crash_magic = CRASH_MAGIC; s_crashes = 0; }
+    s_crashes = crash ? s_crashes + 1 : 0;
+    if (crash) ESP_LOGW(TAG, "restarted after a crash (reset reason %d): %u in a row", (int)r, (unsigned)s_crashes);
+    if (s_crashes >= 3) {
+        s_crashes = 0;
+        ESP_LOGE(TAG, "3 crashes in a row: handing over to the stock firmware");
+        restart_into_stock();
+    }
+    const esp_partition_t *me = esp_ota_get_running_partition(), *boot = esp_ota_get_boot_partition();
+    if (me && boot != me)                                  /* written only when it differs: flash wear */
+        ESP_LOGW(TAG, "boot slot -> %s: %s (a reset or crash restarts this firmware)", me->label, esp_err_to_name(esp_ota_set_boot_partition(me)));
+    static esp_timer_handle_t t;                           /* up for a minute: the run of crashes is over */
+    const esp_timer_create_args_t a = { .callback = crash_ok, .name = "crash_ok" };
+    if (esp_timer_create(&a, &t) == ESP_OK) esp_timer_start_once(t, 60 * 1000000LL);
+}
 void app_main(void)
 {
     bool fixed = pma_fix_flash_cacheable();
     esp_rom_printf("\n#### metalio-custom: books, clock, dashboard ####\n");
     ESP_LOGI(TAG, "reset reason %d, flash cache fix: %s", (int)esp_reset_reason(), fixed ? "OK" : "FAILED");
-    return_to_stock();                                     /* any reset from here boots stock */
+    crash_guard();
     hw_wdt_start(4000);
     s_fatal = fixed ? app_init() : ESP_FAIL;
     int sel = 0;
@@ -615,9 +658,15 @@ void app_main(void)
     }
     fl_output(0);
     sd_unmount();
+    if (s_fatal != ESP_OK) {                               /* start again here; crash_guard counts it */
+        ESP_LOGW(TAG, "restarting this firmware after an error");
+        s_gave_up = CRASH_MAGIC;
+        vTaskDelay(pdMS_TO_TICKS(300));
+        esp_restart();
+    }
     ESP_LOGW(TAG, "restarting into the stock firmware");
     vTaskDelay(pdMS_TO_TICKS(300));
-    esp_restart();                                         /* boot slot is ota_0 since start-up */
+    restart_into_stock();
 }
 #endif /* app_main */
 

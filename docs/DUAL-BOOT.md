@@ -40,7 +40,7 @@ there, it shows a dialog, and on **Upgrade** it:
 So any valid ESP32-S31 app image renamed to `Metalio-E-Ink4-Plus.bin` gets installed into ota_1 and booted,
 and stock in ota_0 is untouched. Tested on stock v2.0.81 (the code was read in the public v2.0.94 source).
 
-Going back: the custom firmware's **Boot stock firmware** entry writes otadata for ota_0 and restarts.
+Going back: the custom firmware's **Boot stock firmware** entry writes otadata for ota_0 and resets the whole chip.
 
 ### Self-copy
 

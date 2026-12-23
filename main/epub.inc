@@ -257,6 +257,8 @@ static void path_join(const char *dir, const char *href, char *out, size_t sz)
 }
 
 /* ---- conversion state ---- */
+#define EP_LAB      64                       /* longest chapter label kept */
+#define EP_LAB_POOL 8192
 typedef struct {
     ep_zip_t z;
     char opf[EP_PATH_MAX], opf_dir[EP_PATH_MAX];
@@ -273,6 +275,15 @@ typedef struct {
     int pend_nl; bool pend_space, line_start, c2;
     char skip[12];
     bool in_title; char title[BOOK_NAME_MAX]; int title_len;   /* the first dc:title */
+    /* chapter list: labels from the table of contents (NCX or EPUB 3 nav), else each chapter's first heading */
+    char ncx[EP_PATH_MAX], nav[EP_PATH_MAX];
+    ep_loc_t ncx_loc, nav_loc;
+    char *lab; int lab_len;                  /* label pool; lab_off[i] = 1 + offset, 0 = no label */
+    uint16_t lab_off[EP_SPINE_MAX];
+    char cur[EP_LAB]; int cur_len; bool in_lab, in_toc_nav;
+    char href[EP_PATH_MAX];
+    int chap; bool in_head;                  /* the chapter being converted; capturing its first h1-h3 */
+    int32_t chap_at[EP_SPINE_MAX];           /* text offset where each chapter starts; -1 = it had no text */
 } ep_t;
 
 static void ep_find_meta(const char *name, const ep_loc_t *loc, void *u)
@@ -281,12 +292,16 @@ static void ep_find_meta(const char *name, const ep_loc_t *loc, void *u)
     if (!strcmp(name, "META-INF/container.xml")) e->container = *loc;
     if (!strcmp(name, "META-INF/encryption.xml")) e->enc = *loc;  /* fonts alone are fine; checked below */
     if (e->opf[0] && !strcmp(name, e->opf)) e->opf_loc = *loc;
+    if (e->ncx[0] && !strcmp(name, e->ncx)) e->ncx_loc = *loc;
+    if (e->nav[0] && !strcmp(name, e->nav)) e->nav_loc = *loc;
 }
 static void ep_find_spine(const char *name, const ep_loc_t *loc, void *u)
 {
     ep_t *e = u;
     for (int i = 0; i < e->nspine; i++)
         if (!e->spine_loc[i].found && !strcmp(name, e->pool + e->spine_path[i])) e->spine_loc[i] = *loc;
+    if (e->ncx[0] && !strcmp(name, e->ncx)) e->ncx_loc = *loc;
+    if (e->nav[0] && !strcmp(name, e->nav)) e->nav_loc = *loc;
 }
 
 /* collects small files (container.xml, encryption.xml) into t->tag-sized text, via the tokenizer */
@@ -328,8 +343,12 @@ static void ep_on_tag_opf(xtok_t *t, const char *tag)
     char id[96], href[EP_PATH_MAX], type[64], path[EP_PATH_MAX];
     if (!strcmp(n, "item")) {
         if (!tag_attr(tag, "id", id, sizeof(id)) || !tag_attr(tag, "href", href, sizeof(href))) return;
-        if (!tag_attr(tag, "media-type", type, sizeof(type)) || !strstr(type, "html")) return;
+        if (!tag_attr(tag, "media-type", type, sizeof(type))) return;
+        char props[64];
+        if (strstr(type, "ncx")) { path_join(e->opf_dir, href, e->ncx, sizeof(e->ncx)); return; }
+        if (!strstr(type, "html")) return;
         path_join(e->opf_dir, href, path, sizeof(path));
+        if (tag_attr(tag, "properties", props, sizeof(props)) && strstr(props, "nav")) strlcpy(e->nav, path, sizeof(e->nav));
         const int need = strlen(id) + strlen(path) + 2;
         if (e->pool_len + need > EP_POOL) return;
         strcpy(e->pool + e->pool_len, id); e->pool_len += strlen(id) + 1;
@@ -346,6 +365,59 @@ static void ep_on_tag_opf(xtok_t *t, const char *tag)
             p = (int)(pp - e->pool) + strlen(pp) + 1;
         }
     }
+}
+
+/* ---- chapter labels ---- */
+static void lab_text(ep_t *e, const char *s, int n)        /* appends to e->cur, whitespace collapsed */
+{
+    for (int i = 0; i < n && e->cur_len < EP_LAB - 1; i++) {
+        const char c = (s[i] == '\n' || s[i] == '\r' || s[i] == '\t') ? ' ' : s[i];
+        if (c == ' ' && (!e->cur_len || e->cur[e->cur_len - 1] == ' ')) continue;
+        e->cur[e->cur_len++] = c;
+    }
+    e->cur[e->cur_len] = 0;
+}
+static void lab_set(ep_t *e, int chap, const char *s)      /* the first label a chapter gets is kept */
+{
+    while (*s == ' ') s++;
+    size_t n = strlen(s);
+    while (n && s[n - 1] == ' ') n--;
+    if (chap < 0 || chap >= e->nspine || e->lab_off[chap] || !n || !e->lab || e->lab_len + (int)n + 1 > EP_LAB_POOL) return;
+    e->lab_off[chap] = (uint16_t)(e->lab_len + 1);
+    memcpy(e->lab + e->lab_len, s, n);
+    e->lab[e->lab_len + n] = 0;
+    e->lab_len += (int)n + 1;
+}
+static void lab_href(ep_t *e, const char *toc_path, const char *href)   /* label e->cur for the chapter href names */
+{
+    char dir[EP_PATH_MAX], path[EP_PATH_MAX];
+    strlcpy(dir, toc_path, sizeof(dir));
+    char *sl = strrchr(dir, '/');
+    if (sl) sl[1] = 0; else dir[0] = 0;
+    path_join(dir, href, path, sizeof(path));
+    for (int i = 0; i < e->nspine; i++)
+        if (!strcmp(path, e->pool + e->spine_path[i])) { lab_set(e, i, e->cur); return; }
+}
+/* NCX: <navPoint><navLabel><text>Label</text></navLabel><content src="ch1.xhtml#x"/> */
+static void ep_on_tag_ncx(xtok_t *t, const char *tag)
+{
+    ep_t *e = t->u;
+    char n[16];
+    const bool close = tag_name(tag, n, sizeof(n));
+    if (!strcmp(n, "navlabel")) { e->in_lab = !close; if (!close) { e->cur_len = 0; e->cur[0] = 0; } return; }
+    if (!close && !strcmp(n, "content") && tag_attr(tag, "src", e->href, sizeof(e->href))) lab_href(e, e->ncx, e->href);
+}
+static void ep_on_text_lab(xtok_t *t, const char *s, int n) { ep_t *e = t->u; if (e->in_lab) lab_text(e, s, n); }
+/* EPUB 3 nav: <nav epub:type="toc"> ... <a href="ch1.xhtml">Label</a> */
+static void ep_on_tag_nav(xtok_t *t, const char *tag)
+{
+    ep_t *e = t->u;
+    char n[16], v[64];
+    const bool close = tag_name(tag, n, sizeof(n));
+    if (!strcmp(n, "nav")) { e->in_toc_nav = !close && tag_attr(tag, "epub:type", v, sizeof(v)) && strstr(v, "toc"); return; }
+    if (!e->in_toc_nav || strcmp(n, "a")) return;
+    if (!close) { e->in_lab = tag_attr(tag, "href", e->href, sizeof(e->href)); e->cur_len = 0; e->cur[0] = 0; }
+    else if (e->in_lab) { e->in_lab = false; lab_href(e, e->nav, e->href); }
 }
 
 /* text output: whitespace collapsed, paragraphs on their own lines, a blank line around headings */
@@ -380,6 +452,7 @@ static void ep_on_text_html(xtok_t *t, const char *s, int n)
 {
     ep_t *e = t->u;
     if (e->skip[0]) return;
+    if (e->in_head) lab_text(e, s, n);
     for (int i = 0; i < n; i++) {
         const uint8_t c = (uint8_t)s[i];
         if (e->c2) {                                   /* after 0xC2: U+00A0 is a space, U+00AD (soft hyphen) goes */
@@ -410,7 +483,14 @@ static void ep_on_tag_html(xtok_t *t, const char *tag)
     static const char *const skip[] = { "head", "script", "style", "svg", "title" };
     if (!close && !selfclose)
         for (size_t i = 0; i < sizeof(skip) / sizeof(skip[0]); i++) if (!strcmp(n, skip[i])) { strlcpy(e->skip, n, sizeof(e->skip)); return; }
-    if (n[0] == 'h' && n[1] >= '1' && n[1] <= '6' && !n[2]) { ep_break(e, 2); return; }
+    if (n[0] == 'h' && n[1] >= '1' && n[1] <= '6' && !n[2]) {
+        ep_break(e, 2);
+        if (n[1] <= '3') {                                 /* a chapter's first heading labels it if the contents didn't */
+            if (!close && !e->lab_off[e->chap] && !e->in_head) { e->in_head = true; e->cur_len = 0; e->cur[0] = 0; }
+            else if (close && e->in_head) { e->in_head = false; lab_set(e, e->chap, e->cur); }
+        }
+        return;
+    }
     if (!strcmp(n, "hr")) { ep_break(e, 2); return; }
     static const char *const block[] = { "p", "div", "br", "li", "dd", "dt", "tr", "blockquote", "section", "article",
                                          "figure", "figcaption", "table", "ul", "ol", "pre", "aside", "header", "footer",
@@ -419,22 +499,27 @@ static void ep_on_tag_html(xtok_t *t, const char *tag)
 }
 
 /* ---- the whole conversion ---- */
-/* Converts src to text in dst_tmp; or, with dst_tmp NULL, only reads the book's title into title. */
-static const char *epub_convert(const char *src, const char *dst_tmp, char *title, size_t title_sz)
+/* Converts src to text in dst_tmp; or, with dst_tmp NULL, only reads the book's title into title.
+ * Needs about 92 KB plus file buffers, more than is left once Books' lists are loaded or Wi-Fi has run, so it
+ * borrows the framebuffer's 208 KB: the caller must redraw the whole screen afterwards, and check s_fatal first. */
+static const char *epub_convert(const char *src, const char *dst_tmp, const char *toc_tmp, char *title, size_t title_sz)
 {
     static ep_t *e;                                    /* ~17 KB, kept off the task stack */
     static xtok_t *t;
     const char *err = NULL;
+    fb_give();
+    void *dict = malloc(TINFL_LZ_DICT_SIZE);           /* the biggest blocks first, while the heap has room for them */
     e = calloc(1, sizeof(*e));
+    if (e) { e->z.dict = dict; dict = NULL; }
+    free(dict);
     t = calloc(1, sizeof(*t));
-    if (!e || !t) { err = "not enough memory"; goto done; }
-    e->z.f = fopen(src, "rb");
-    e->z.in = malloc(EP_IN);
-    e->z.dict = malloc(TINFL_LZ_DICT_SIZE);
-    e->z.d = malloc(sizeof(tinfl_decompressor));
+    if (!e || !t) goto no_mem;
     e->pool = malloc(EP_POOL);
+    e->z.d = malloc(sizeof(tinfl_decompressor));
+    e->z.in = malloc(EP_IN);
+    if (!e->z.in || !e->z.dict || !e->z.d || !e->pool) goto no_mem;
+    e->z.f = fopen(src, "rb");
     if (!e->z.f) { err = "can't open the file"; goto done; }
-    if (!e->z.in || !e->z.dict || !e->z.d || !e->pool) { err = "not enough memory"; goto done; }
     fseek(e->z.f, 0, SEEK_END);
     if (!zip_open(&e->z, ftell(e->z.f))) { err = "not a zip file"; goto done; }
 
@@ -464,18 +549,32 @@ static const char *epub_convert(const char *src, const char *dst_tmp, char *titl
     if (!e->nspine) { err = "no chapters listed"; goto done; }
     zip_each(&e->z, ep_find_spine, e);
 
+    /* the table of contents, for the chapter list (a book without one still opens) */
+    e->lab = malloc(EP_LAB_POOL);
+    if (e->lab && (e->ncx_loc.found || e->nav_loc.found)) {
+        const bool ncx = e->ncx_loc.found;
+        *t = (xtok_t){ .on_tag = ncx ? ep_on_tag_ncx : ep_on_tag_nav, .on_text = ep_on_text_lab, .u = e };
+        zip_stream(&e->z, ncx ? &e->ncx_loc : &e->nav_loc, ep_feed, t);
+        e->in_lab = false;
+    }
+
     /* chapters -> text */
     mkdir(EPUB_DIR, 0775);
     e->out = fopen(dst_tmp, "w");
     if (!e->out) { err = "can't write to the SD card"; goto done; }
-    if (!(e->ob = malloc(EP_OB))) { err = "not enough memory"; goto done; }
+    if (!(e->ob = malloc(EP_OB))) goto no_mem;
     int missing = 0;
     for (int i = 0; i < e->nspine; i++) {
+        e->chap_at[i] = -1;
         if (!e->spine_loc[i].found) { missing++; continue; }
+        e->chap = i; e->in_head = false;
+        const long start = e->written;
         *t = (xtok_t){ .on_tag = ep_on_tag_html, .on_text = ep_on_text_html, .u = e };
         e->skip[0] = 0;
         ep_break(e, 2);                                /* chapters start on a new paragraph, after a gap */
         if (!zip_stream(&e->z, &e->spine_loc[i], ep_feed, t)) missing++;
+        e->in_head = false;
+        if (e->written > start) e->chap_at[i] = (int32_t)start;
         vTaskDelay(1);
     }
     ep_putc(e, '\n');
@@ -484,14 +583,32 @@ static const char *epub_convert(const char *src, const char *dst_tmp, char *titl
     e->out = NULL;
     ESP_LOGI(TAG, "epub: %d chapters (%d unreadable), %ld bytes of text", e->nspine, missing, e->written);
     if (!err && e->written < 2) err = "no text found";
+    if (!err && toc_tmp) {                             /* "offset<TAB>label" lines; an empty file = no chapter list */
+        FILE *tf = fopen(toc_tmp, "w");
+        int nt = 0;
+        if (!tf) err = "can't write to the SD card";
+        for (int i = 0; tf && i < e->nspine; i++)
+            if (e->chap_at[i] >= 0 && e->lab_off[i]) { fprintf(tf, "%ld\t%s\n", (long)e->chap_at[i], e->lab + e->lab_off[i] - 1); nt++; }
+        if (tf && fclose(tf)) err = "can't write to the SD card";
+        ESP_LOGI(TAG, "epub: %d chapters listed (contents: %s)", nt, e->ncx_loc.found ? "NCX" : e->nav_loc.found ? "nav" : "none, headings only");
+    }
+    if (0) {
+no_mem:
+        err = "not enough memory";
+        sdlog("epub: not enough memory: %u KB free, largest block %u KB", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+              (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
+    }
 done:
     if (e) {
         if (e->out) fclose(e->out);
         if (e->z.f) fclose(e->z.f);
-        free(e->z.in); free(e->z.dict); free(e->z.d); free(e->pool); free(e->ob);
+        free(e->z.in); free(e->z.dict); free(e->z.d); free(e->pool); free(e->ob); free(e->lab);
     }
     free(e); free(t);
     if (err && dst_tmp) unlink(dst_tmp);
+    if (s_fatal == ESP_OK) s_fatal = fb_take();
+    ESP_LOGI(TAG, "epub: heap after: %u KB free, largest block %u KB", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+             (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
     return err;
 }
 
@@ -518,7 +635,7 @@ static bool epub_title(const char *name, char *t, size_t sz)
         fclose(f);
     }
     char title[BOOK_NAME_MAX] = "";
-    const char *err = epub_convert(src, NULL, title, sizeof(title));
+    const char *err = epub_convert(src, NULL, NULL, title, sizeof(title));
     ESP_LOGI(TAG, "epub title: %s -> %s", name, err ? err : title);
     mkdir(EPUB_DIR, 0775);
     /* empty = none: not looked up again; but a failure such as no memory (right after Wi-Fi) is not cached */
@@ -527,6 +644,13 @@ static bool epub_title(const char *name, char *t, size_t sz)
     return t[0] != 0;
 }
 
+/* the chapter list next to a converted book: <name>.<size>.toc */
+static void epub_toc_path(const char *txt, char *toc, size_t sz)
+{
+    strlcpy(toc, txt, sz);
+    char *dot = strrchr(toc, '.');
+    if (dot && (size_t)(dot - toc) + 5 <= sz) strcpy(dot, ".toc");
+}
 /* Makes sure the text version of books/<name> exists; puts its path in out. False (after telling the
  * reader why) if it can't be made. */
 static bool epub_prepare(const char *name, char *out, size_t sz)
@@ -536,20 +660,27 @@ static bool epub_prepare(const char *name, char *out, size_t sz)
     struct stat st;
     if (stat(src, &st)) return false;
     snprintf(out, sz, "%s/%s.%ld.txt", EPUB_DIR, name, (long)st.st_size);
+    char toc[300];
+    epub_toc_path(out, toc, sizeof(toc));
     struct stat ct;
-    if (!stat(out, &ct) && ct.st_size > 0) return true;
+    if (!stat(out, &ct) && ct.st_size > 0 && !stat(toc, &ct)) return true;   /* books converted before v0.3 have no .toc yet */
 
     char t[BOOK_NAME_MAX];
     if (!epub_title(name, t, sizeof(t))) { strlcpy(t, name, sizeof(t)); t[strlen(t) - 5] = 0; }
+    if (s_fatal != ESP_OK) return false;                   /* no framebuffer to draw in */
     draw_message("Books", "Preparing this book...", "This happens only the first time.");
     font_text_c(&font_small, SCR_W / 2, 600, t, 2);
     show_full();
-    char tmp[300];
+    char tmp[300], ttmp[300];
     snprintf(tmp, sizeof(tmp), "%s/convert.tmp", EPUB_DIR);
+    snprintf(ttmp, sizeof(ttmp), "%s/convert.toc", EPUB_DIR);
     const int64_t t0 = esp_timer_get_time();
-    const char *err = epub_convert(src, tmp, NULL, 0);
+    const char *err = epub_convert(src, tmp, ttmp, NULL, 0);
     ESP_LOGI(TAG, "epub: %s converted in %lld ms: %s", name, (esp_timer_get_time() - t0) / 1000, err ? err : "OK");
-    if (!err && rename(tmp, out)) { unlink(tmp); err = "can't write to the SD card"; }
+    if (!err) { unlink(out); if (rename(tmp, out)) err = "can't write to the SD card"; }
+    if (!err) { unlink(toc); if (rename(ttmp, toc)) err = "can't write to the SD card"; }
+    if (err) { unlink(tmp); unlink(ttmp); }
+    if (s_fatal != ESP_OK) return false;
     if (!err) return true;
     char l2[96];
     snprintf(l2, sizeof(l2), "because %s.", err);

@@ -5,7 +5,7 @@
 | Item | What it does |
 |---|---|
 | Books | the reader: plain text and EPUB |
-| Free books | browse, search and download books from Project Gutenberg over Wi-Fi (see below) |
+| Free books | browse, search and download books from Project Gutenberg, or from your own OPDS catalogue, over Wi-Fi (see below) |
 | Clock | large clock, date and a month calendar |
 | Dashboard | Wi-Fi: current weather and a 7-day forecast |
 | Settings | change the settings below on the device; saved to `config.txt` |
@@ -47,15 +47,23 @@ book with a different file converts it again (the cache is keyed by size); delet
 
 How it works with no PSRAM in use: the zip's central directory is read from the card entry by entry,
 chapters are inflated through a 32 KB window by the ROM's `tinfl_decompress`, and the XHTML is parsed byte by
-byte as it comes out, so memory use stays near 75 KB whatever the book's size (see `main/epub.inc`).
+byte as it comes out, so memory use stays near 92 KB whatever the book's size (see `main/epub.inc`). That is more than is free
+with the library open or after Wi-Fi, so the conversion borrows the framebuffer's 208 KB; the e-ink panel keeps
+showing "Preparing this book…" meanwhile. The chapter list is saved beside the text as `<...>.toc`
+("offset<TAB>name" lines); books converted by an older version are converted once more to make it.
 
 Free books: Project Gutenberg's EPUB or "Plain Text UTF-8" downloads.
 
 **Reader menu.** POWER, or a tap on the top strip of the page, opens a menu:
 
+- Chapters (EPUB): the book's chapters with their position in percent, the current one marked. Tap one, or
+  VOL+/VOL− and POWER, to go there. Names come from the EPUB's table of contents (NCX, else the EPUB 3 `nav`),
+  and for a chapter without one, its first `h1`–`h3` heading.
 - Text size (small, medium, large, extra large) and margins (narrow, normal, wide). The page re-flows and
   keeps your place.
-- Page: portrait, or landscape with the printed keys on the left (device turned clockwise) or on the right.
+- Page: portrait, landscape with the printed keys on the left (device turned clockwise) or on the right, or
+  "turns with the device": the accelerometer is read once a second while a book is open, with stock's
+  thresholds (550 mg on one axis, 150 mg more than on the other), and the page turns after two equal readings.
   In landscape the page uses the full 1216-pixel width; taps (left third back, the rest forward, top strip for
   the menu) and swipes follow the rotation, and VOL+/VOL− still turn pages. The menu and its screens, the
   Sleeping screen and Powered off stay portrait. (Drawing works in view coordinates: `fb_px`/`fb_get`,
@@ -68,20 +76,30 @@ Free books: Project Gutenberg's EPUB or "Plain Text UTF-8" downloads.
 
 ## Free books
 
-Project Gutenberg's free books over Wi-Fi (`main/gutenberg.inc`). It opens on the most popular books; Search
-(top right) takes a title or author (saving it empty goes back to the popular list). More > and < Back, a
-swipe or the keys below the screen page through 8 at a time, fetching the next 25 when needed. Picking a book
-shows its title and author; "Download and read" saves the EPUB without images to `books/Title (pgNUMBER).epub`
-and opens it. A book already on the card opens straight away.
+Books over Wi-Fi (`main/gutenberg.inc`). The first screen asks where to look:
 
-- Lists come from Gutenberg's OPDS catalogue, `https://www.gutenberg.org/ebooks/search.opds/?sort_order=downloads`
-  or `?query=WORDS`, with `&start_index=N` (25 a page, under 60 KB, answers in under a second). Each `<entry>`
-  has `<id>.../ebooks/NUMBER.opds</id>`, `<title>` and `<content>` (the author); entries whose id is not a book
-  number (search results start with "Authors" and "Subjects") are skipped. It is parsed as it arrives.
-- gutendex.com (JSON) was tried first and did not answer within 40 s.
-- The book is `https://www.gutenberg.org/cache/epub/NUMBER/pgNUMBER.epub`, streamed to the card.
-- Every fetch connects to Wi-Fi with the framebuffer given back (as the Dashboard does), so each page of the
-  list takes a few seconds.
+- **Most popular**, **Newest**, **Random**, **Categories** (24 of Gutenberg's bookshelves) and **Search**
+  (title or author), all from Project Gutenberg;
+- **My library**: your own OPDS catalogue, such as a Calibre content server on your network
+  (`http://ADDRESS:8080/opds`). Set it in **My library's address**. Folders ("By author") open as lists.
+  Catalogues that need a password aren't supported. *Written to the OPDS format and checked against a sample
+  feed; not yet tried with a real server.*
+
+Lists show 8 books at a time; More > and < Back, a swipe or the keys below the screen page through them.
+Picking a book shows its title and author; "Download and read" saves the EPUB to `books/` and opens it. A book
+already on the card opens straight away. While a book is open the list waits on the card
+(`custom/freebooks0.tmp`), so coming back needs no Wi-Fi.
+
+- Every list is an OPDS (Atom) feed, parsed as it arrives; `<link rel="next">` gives the next page:
+  `https://www.gutenberg.org/ebooks/search.opds/?sort_order=downloads` (or `release_date`, `random`),
+  `?query=WORDS`, and `https://www.gutenberg.org/ebooks/bookshelf/NUMBER.opds?sort_order=downloads`.
+- A Gutenberg entry has `<id>.../ebooks/NUMBER.opds</id>`, `<title>` and `<content>` (the author); the book is
+  `https://www.gutenberg.org/cache/epub/NUMBER/pgNUMBER.epub`, saved as `Title (pgNUMBER).epub`. In other
+  catalogues the book is the acquisition link of type `application/epub+zip`.
+- The "Authors" and "Subjects" entries in Gutenberg's search results link to pages that are 404; skipped.
+- gutendex.com (JSON) did not answer within 40 s, and Standard Ebooks' OPDS feed answers 401 (needs a login).
+- Every fetch connects to Wi-Fi with the framebuffer given back (as the Dashboard does), so it takes a few
+  seconds.
 
 ## Clock
 
@@ -114,6 +132,13 @@ takes up to 63 characters and shows the end of long text.
 
 (An iCal calendar was tried and removed. Older builds read an `ics` setting; this one deletes that line from
 `config.txt` at start-up so the private link doesn't stay on the card.)
+
+## After a crash
+
+A crash, or an error the firmware can't recover from, restarts this firmware. Three in a row, each within a
+minute of starting, hand over to stock. "Boot stock firmware" and "Update from SD card" also go to stock.
+Going to stock resets the whole chip with the LP watchdog (`restart_into_stock` in `main/app_ui.inc`), because
+after a plain `esp_restart()` stock sometimes can't start its PSRAM ([LESSONS.md](LESSONS.md), 18).
 
 ## Updating
 
@@ -184,7 +209,8 @@ be set on the device.
 | `light_warmth` | 50 | 0 = all cool LEDs, 100 = all warm, 50 = both fully |
 | `read_size` | m | reader text size: `s`, `m`, `l`, `xl` |
 | `read_margins` | normal | reader margins: `narrow`, `normal`, `wide` |
-| `read_orient` | portrait | reader page: `portrait`, `left` (landscape, keys on the left), `right` |
+| `read_orient` | portrait | reader page: `portrait`, `left` (landscape, keys on the left), `right`, `auto` (turns with the device) |
+| `opds_url` | none | address of your own OPDS catalogue, for Free books > My library |
 | `title` | Custom firmware | the title at the top of the home screen (Settings has a keyboard for it) |
 
 Other files the firmware keeps in `custom/`: `progress.txt` (reading positions), `bookmarks.txt` (byte offset and book name per line), `screen.bin` (the screen

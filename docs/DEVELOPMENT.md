@@ -48,8 +48,8 @@ Only **ota_1** and one **otadata** sector are ever written:
 ```
 
 It writes 0x580000, verifies, selects ota_1 with [`tools/otasel.py`](../tools/otasel.py), resets and logs
-the output to `test-log.txt`. The firmware itself selects ota_0 again early at start-up (bring-up programs did
-this before touching the panel), so a crash or a reset returns to stock. `tools\boot-stock.ps1` forces stock.
+the output to `test-log.txt`. The bring-up programs select ota_0 again before touching the panel, so
+a crash or a reset returns to stock. The app doesn't: a crash restarts it, and three in a row go to stock. `tools\boot-stock.ps1` forces stock.
 
 ### Two USB traps
 

@@ -40,11 +40,13 @@ static esp_err_t board_add(uint8_t addr, i2c_master_dev_handle_t *out, bool *ok)
     return err;
 }
 
+#define ACCEL_Y_POS_ROT 2                              /* landscape with gravity along +Y: which s_rot (1 was upside down on the device) */
 /* ---------------- accelerometer: keep it off the shared interrupt line ----------------
  * The SC7A20H accelerometer's INT1 is wired-AND with the TCA9555 INT on GPIO2 (stock config.h).
  * Stock sets it to latch a motion interrupt (LIR_INT1) until AOI1_SRC is read, so after the device
  * has been moved the line stays low and every "button" wake fires at once. We don't use motion:
  * turn its interrupt off, clear the latch, and leave INT1 open-drain (released when idle). */
+static i2c_master_dev_handle_t s_accel;              /* kept for the reader's auto-rotate */
 static void accel_quiet(void)
 {
     i2c_master_dev_handle_t a = NULL; bool ok = false; uint8_t addr = 0x19;
@@ -64,7 +66,32 @@ static void accel_quiet(void)
              addr, who, c3, c5, c6, src, before, gpio_get_level(GPIO_NUM_2));
     sdlog("accelerometer @0x%02x quieted: was CTRL3 %02x CTRL5 %02x CTRL6 %02x, AOI1_SRC %02x; GPIO2 %d -> %d",
           addr, c3, c5, c6, src, before, gpio_get_level(GPIO_NUM_2));
-    i2c_master_bus_rm_device(a);
+    s_accel = a;
+}
+/* Measuring, for auto-rotate: 10 Hz, X/Y/Z, block data update + high resolution (stock CTRL_REG4 0x88, ±2 g,
+ * 1 mg a step after >> 4). Interrupts stay off, so the shared GPIO2 line stays quiet. Off = accel_quiet's 1 Hz. */
+static void accel_on(bool on)
+{
+    static int state = -1;
+    if (!s_accel || state == (int)on) return;
+    state = on;
+    if (on) { reg_write(s_accel, 0x23, 0x88); reg_write(s_accel, 0x20, 0x27); }
+    else reg_write(s_accel, 0x20, 0x10);
+}
+/* Which way up, as stock decides it (accelerometer.cc: 550 mg on one axis, 150 mg more than the other):
+ * 0 = portrait, 1 or 2 = landscape (s_rot values), -1 = flat or unsure. */
+static int accel_orient(void)
+{
+    uint8_t b[6];
+    if (!s_accel || reg_read_n(s_accel, 0x28 | 0x80, b, 6) != ESP_OK) return -1;
+    const int x = (int16_t)(b[1] << 8 | b[0]) >> 4, y = (int16_t)(b[3] << 8 | b[2]) >> 4;
+    const int ax = abs(x), ay = abs(y);
+    int o = -1;
+    if (ay >= 550 && ay >= ax + 150) o = y > 0 ? ACCEL_Y_POS_ROT : 3 - ACCEL_Y_POS_ROT;
+    else if (ax >= 550 && ax >= ay + 150) o = 0;
+    static int last = -2;
+    if (o != last) { ESP_LOGI(TAG, "accelerometer: x %d y %d mg -> %d", x, y, o); last = o; }
+    return o;
 }
 
 /* ---------------- buttons ---------------- */

@@ -35,10 +35,12 @@ static void rd_style(void)
     s_rx0 = mx; s_rx1 = VW - mx;
 }
 /* read_orient: portrait, left (turned clockwise, keys on the left) or right (keys on the right) */
+static int s_auto_rot;                                  /* "auto": the way up last seen */
+static bool rd_auto(void) { return !strcmp(cfg_get("read_orient", "portrait"), "auto"); }
 static int rd_orient(void)
 {
     const char *o = cfg_get("read_orient", "portrait");
-    return !strcmp(o, "left") ? 1 : !strcmp(o, "right") ? 2 : 0;
+    return !strcmp(o, "left") ? 1 : !strcmp(o, "right") ? 2 : !strcmp(o, "auto") ? s_auto_rot : 0;
 }
 #define RD_BUF        8192
 #define RD_HIST       64
@@ -185,6 +187,7 @@ static void progress_set(const char *name, long off)
 
 /* ---- layout ---- */
 static FILE *s_bf;
+static char s_toc[300];                              /* the open book's chapter list file, or "" */
 static long s_bsize;
 static char *s_rbuf;
 
@@ -430,6 +433,92 @@ static int rd_goto(int pct)
     return -1;
 }
 
+/* ---- chapter list (EPUBs: from the book's contents, saved at conversion as "offset<TAB>label" lines) ----
+ * VOL moves, POWER or a tap goes there, NEXT/PREV or a swipe pages. Opens on the chapter being read. */
+#define CH_Y0  120
+#define CH_IH  96
+#define CH_PER 10
+#define CH_MAX 300
+#define CH_LAB 64
+typedef struct { long off; char lab[CH_LAB]; } chap_t;
+static int ch_load(chap_t *c, int max)
+{
+    FILE *f = s_toc[0] ? fopen(s_toc, "r") : NULL;
+    if (!f) return 0;
+    char line[CH_LAB + 24];
+    int n = 0;
+    while (n < max && fgets(line, sizeof(line), f)) {
+        char *tab = strchr(line, '\t');
+        if (!tab) continue;
+        line[strcspn(line, "\r\n")] = 0;
+        c[n].off = strtol(line, NULL, 10);
+        strlcpy(c[n].lab, tab + 1, CH_LAB);
+        n++;
+    }
+    fclose(f);
+    return n;
+}
+static void draw_chaps(const chap_t *c, int n, int sel, int cur)
+{
+    draw_header("Chapters");
+    if (!n) {
+        font_text_c(&font_body, SCR_W / 2, 400, "This book has no chapter list.", 3);
+        font_text_c(&font_small, SCR_W / 2, 460, "Plain text books and some EPUBs don't have one.", 2);
+    }
+    const int page = sel / CH_PER;
+    for (int i = page * CH_PER; i < n && i < (page + 1) * CH_PER; i++) {
+        const int y = CH_Y0 + (i % CH_PER) * CH_IH;
+        if (i == sel) { fb_rect(22, y + 4, SCR_W - 44, CH_IH - 8, L_LIGHT); fb_frame(22, y + 4, SCR_W - 44, CH_IH - 8, 3, L_BLACK); }
+        char p[16];
+        snprintf(p, sizeof(p), "%d%%", rd_pct(c[i].off));
+        font_text(&font_body, 44, y + 60, c[i].lab, 3, SCR_W - 44 - 130);
+        font_text_r(&font_small, SCR_W - 44, y + 60, p, 2);
+        if (i == cur) fb_rect(30, y + 20, 6, CH_IH - 40, L_BLACK);   /* the chapter you're in */
+    }
+    char f[80];
+    if (n > CH_PER) snprintf(f, sizeof(f), "Page %d of %d    VOL: move   POWER: go   HOME: back", page + 1, (n + CH_PER - 1) / CH_PER);
+    else strlcpy(f, "VOL: move    POWER or tap: go there    HOME: back", sizeof(f));
+    draw_footer(f);
+}
+/* Returns the offset to go to, or -1. */
+static long rd_chapters(long off)
+{
+    chap_t *c = malloc(CH_MAX * sizeof(chap_t));
+    if (!c) return -1;
+    const int n = ch_load(c, CH_MAX);
+    int cur = 0;
+    for (int i = 0; i < n; i++) if (c[i].off <= off) cur = i;
+    int sel = n ? cur : 0;
+    long to = -1;
+    draw_chaps(c, n, sel, cur);
+    show_full();
+    while (s_fatal == ESP_OK) {
+        const event_t e = wait_event(-1);
+        if (e.type == EV_HOME || (!n && e.type != EV_NONE)) break;
+        int ns = sel;
+        if (e.type == EV_UP) ns = (sel + n - 1) % n;
+        else if (e.type == EV_DOWN) ns = (sel + 1) % n;
+        else if (e.type == EV_NEXT || e.type == EV_SWIPE_L) ns = ((sel / CH_PER + 1) * CH_PER) < n ? (sel / CH_PER + 1) * CH_PER : 0;
+        else if (e.type == EV_PREV || e.type == EV_SWIPE_R) ns = sel >= CH_PER ? (sel / CH_PER - 1) * CH_PER : ((n - 1) / CH_PER) * CH_PER;
+        else if (e.type == EV_SELECT) { to = c[sel].off; break; }
+        else if (e.type == EV_TAP && e.y >= CH_Y0 && (e.y - CH_Y0) / CH_IH < CH_PER) {
+            const int i = sel / CH_PER * CH_PER + (e.y - CH_Y0) / CH_IH;
+            if (i < n) { to = c[i].off; break; }
+            continue;
+        } else continue;
+        if (ns == sel) continue;
+        if (ns / CH_PER == sel / CH_PER) {                 /* same page: redraw just the two rows */
+            const int a = (ns < sel ? ns : sel) % CH_PER, z = (ns > sel ? ns : sel) % CH_PER;
+            partial_prepare(20, CH_Y0 + a * CH_IH, SCR_W - 40, (z - a + 1) * CH_IH);
+            sel = ns;
+            draw_chaps(c, n, sel, cur);
+            partial_show();
+        } else { sel = ns; draw_chaps(c, n, sel, cur); show_full(); }
+    }
+    free(c);
+    return to;
+}
+
 /* ---- bookmark list: tap a row to go there, the X to delete it. Returns an offset, or -1. ---- */
 #define BL_Y0  120
 #define BL_IH  100
@@ -483,9 +572,9 @@ static long rd_bookmarks(const char *name)
 }
 
 /* ---- reader menu ---- */
-enum { RM_BACK, RM_SIZE, RM_MARGINS, RM_ORIENT, RM_GOTO, RM_BMK_ADD, RM_BMKS, RM_LIGHT, RM_LIBRARY, RM_N };
+enum { RM_BACK, RM_CHAPTERS, RM_SIZE, RM_MARGINS, RM_ORIENT, RM_GOTO, RM_BMK_ADD, RM_BMKS, RM_LIGHT, RM_LIBRARY, RM_N };
 #define RM_Y0 120
-#define RM_IH 104
+#define RM_IH 92
 static void draw_rmenu(const char *name, long off, int sel, const char *note)
 {
     char t[BOOK_NAME_MAX];
@@ -501,8 +590,9 @@ static void draw_rmenu(const char *name, long off, int sel, const char *note)
     snprintf(v[RM_SIZE], 64, "Text size: %s", !strcmp(z, "s") ? "Small" : !strcmp(z, "l") ? "Large" : !strcmp(z, "xl") ? "Extra large" : "Medium");
     snprintf(v[RM_MARGINS], 64, "Margins: %s", !strcmp(m, "narrow") ? "Narrow" : !strcmp(m, "wide") ? "Wide" : "Normal");
     const int ro = rd_orient();
-    snprintf(v[RM_ORIENT], 64, "Page: %s", ro == 1 ? "landscape, keys left" : ro == 2 ? "landscape, keys right" : "portrait");
+    snprintf(v[RM_ORIENT], 64, "Page: %s", rd_auto() ? "turns with the device" : ro == 1 ? "landscape, keys left" : ro == 2 ? "landscape, keys right" : "portrait");
     snprintf(v[RM_GOTO], 64, "Go to...");
+    snprintf(v[RM_CHAPTERS], 64, "Chapters");
     snprintf(v[RM_BMK_ADD], 64, here ? "Remove the bookmark on this page" : "Add bookmark here");
     snprintf(v[RM_BMKS], 64, "Bookmarks (%d)", nb);
     if (s_fl_bright > 0) snprintf(v[RM_LIGHT], 64, "Front light: %d%%", s_fl_bright); else snprintf(v[RM_LIGHT], 64, "Front light: off");
@@ -510,7 +600,7 @@ static void draw_rmenu(const char *name, long off, int sel, const char *note)
     for (int i = 0; i < RM_N; i++) {
         const int y = RM_Y0 + i * RM_IH;
         if (i == sel) { fb_rect(22, y + 6, SCR_W - 44, RM_IH - 12, L_LIGHT); fb_frame(22, y + 6, SCR_W - 44, RM_IH - 12, 3, L_BLACK); }
-        font_text(&font_title, 50, y + 68, v[i], 3, SCR_W - 100);
+        font_text(&font_title, 50, y + 62, v[i], 3, SCR_W - 100);
     }
     if (note) font_text_c(&font_body, SCR_W / 2, RM_Y0 + RM_N * RM_IH + 60, note, 3);
     draw_footer("VOL+ / VOL-: move    POWER or tap: choose    HOME: close");
@@ -546,9 +636,9 @@ static long rd_menu(const char *name, long off)
         case RM_LIBRARY: return -1;
         case RM_SIZE: case RM_MARGINS: case RM_ORIENT: {
             static const char *const zs[] = { "s", "m", "l", "xl" }, *const ms[] = { "narrow", "normal", "wide" },
-                              *const os[] = { "portrait", "left", "right" };
+                              *const os[] = { "portrait", "left", "right", "auto" };
             const char *const *list = act == RM_SIZE ? zs : act == RM_MARGINS ? ms : os;
-            const int n = act == RM_SIZE ? 4 : 3;
+            const int n = act == RM_MARGINS ? 3 : 4;
             const char *key = act == RM_SIZE ? "read_size" : act == RM_MARGINS ? "read_margins" : "read_orient";
             const char *cur = cfg_get(key, act == RM_SIZE ? "m" : act == RM_MARGINS ? "normal" : "portrait");
             int k = 0;
@@ -558,6 +648,12 @@ static long rd_menu(const char *name, long off)
             rd_style();
             s_nhist = 0;                                    /* the old page starts no longer apply */
             break;
+        }
+        case RM_CHAPTERS: {
+            const long to_off = rd_chapters(off);
+            if (to_off >= 0) { s_nhist = 0; return rd_align(to_off); }
+            full = true;
+            continue;
         }
         case RM_GOTO: {
             const int p = rd_goto(rd_pct(off));
@@ -593,6 +689,8 @@ static void app_read(const char *name)
     char path[300];
     if (is_epub(name)) { if (!epub_prepare(name, path, sizeof(path))) return; }
     else snprintf(path, sizeof(path), "%s/%s", BOOKS_DIR, name);
+    s_toc[0] = 0;
+    if (is_epub(name)) epub_toc_path(path, s_toc, sizeof(s_toc));
     s_bf = fopen(path, "rb");
     if (!s_bf) return;
     fseek(s_bf, 0, SEEK_END);
@@ -610,8 +708,33 @@ static void app_read(const char *name)
     rd_draw(name, off, &next);
     show_full();
     ESP_LOGI(TAG, "reader: %s, %ld bytes, from %ld", name, s_bsize, off);
+    int cand = -1, seen = 0;                               /* auto-rotate: a new way up must be seen twice */
     while (s_fatal == ESP_OK) {
-        const event_t e = wait_event(-1);
+        const bool autor = rd_auto();
+        accel_on(autor);
+        /* auto-rotate checks once a second while you're reading; once idle long enough to sleep, it waits
+         * for input as usual (so sleep and auto power-off still happen) and checks at the next press */
+        const int64_t idle = esp_timer_get_time() - s_last_input_us;
+        const bool poll = autor && (s_sleep_after_s <= 0 || idle < (int64_t)(s_sleep_after_s - 2) * 1000000);
+        const event_t e = wait_event(poll ? 1000 : -1);
+        if (autor) {
+            const int o = accel_orient();
+            if (o >= 0 && o != s_rot) {
+                seen = o == cand ? seen + 1 : 1;
+                cand = o;
+                if (seen >= 2 || e.type != EV_TIMER) {       /* settled, or a key pressed the new way up */
+                    s_auto_rot = s_rot = o;
+                    rd_style();
+                    s_nhist = 0;                           /* page starts differ in the new shape */
+                    rd_draw(name, off, &next);
+                    show_full();
+                    turns = 0;
+                    cand = -1; seen = 0;
+                    continue;                              /* that press was aimed at the old layout */
+                }
+            } else { cand = -1; seen = 0; }
+        }
+        if (e.type == EV_TIMER) continue;
         int dir = 0;
         switch (e.type) {
         case EV_DOWN: case EV_NEXT: case EV_SWIPE_L: dir = 1; break;
@@ -656,6 +779,7 @@ static void app_read(const char *name)
     }
 out:
     s_rot = 0;
+    accel_on(false);
     progress_set(name, off);
     free(s_rbuf); s_rbuf = NULL;
     fclose(s_bf); s_bf = NULL;
@@ -695,6 +819,7 @@ static void lib_draw(int sel)
 static void app_books(void)
 {
     books_scan();
+    if (s_fatal != ESP_OK) return;
     int sel = 0;
     lib_draw(sel);
     show_full();
@@ -717,6 +842,7 @@ static void app_books(void)
         }
         if (open >= 0) {
             app_read(s_books[open]);
+            if (s_fatal != ESP_OK) return;
             sel = open;
             lib_draw(sel);
             show_full();
