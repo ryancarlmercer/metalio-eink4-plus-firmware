@@ -20,10 +20,11 @@
 #define PIN_TOUCH_INT  5               /* FT6336U INT, low while touched */
 #define TOUCH_ADDR     0x38
 #define GAUGE_ADDR     0x55            /* BQ27220 */
+#define CHG_ADDR       0x6B            /* CX25601N charger: REG 0x1E bits 2:0 = VBUS type (read only here) */
 #define RTC_ADDR       0x51            /* PCF8563, holds UTC (stock does the same) */
 
-static i2c_master_dev_handle_t s_touch, s_gauge, s_rtc;
-static bool s_touch_ok, s_gauge_ok, s_rtc_ok;
+static i2c_master_dev_handle_t s_touch, s_gauge, s_rtc, s_chg;
+static bool s_touch_ok, s_gauge_ok, s_rtc_ok, s_chg_ok;
 static void sdlog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 static esp_err_t reg_read_n(i2c_master_dev_handle_t d, uint8_t r, uint8_t *v, size_t n)
@@ -510,6 +511,23 @@ static void input_drain(void)
     touch_poll(); btn_poll();
 }
 
+/* Plugged into a computer? USB-Serial/JTAG sees the host only while it sends frames, and Windows stops sending
+ * them to an idle port (USB selective suspend), so also ask the charger: VBUS type 1 (SDP) or 2 (CDP) is a
+ * computer's port; 3 (DCP) and up are wall chargers. Read once a second at most. */
+static bool usb_host_present(void)
+{
+    if (usb_serial_jtag_is_connected()) return true;
+    static int64_t t;
+    static bool host;
+    const int64_t now = esp_timer_get_time();
+    if (s_chg_ok && now - t > 1000000) {
+        t = now;
+        uint8_t v;
+        if (reg_read(s_chg, 0x1E, &v) == ESP_OK) host = (v & 7) == 1 || (v & 7) == 2;
+    }
+    return host;
+}
+
 /* Waits for input up to timeout_ms (-1 = forever). After sleep_after seconds without input the device
  * light-sleeps; a timer wake past the timeout returns EV_TIMER. */
 static event_t wait_event(int timeout_ms)
@@ -526,7 +544,7 @@ static event_t wait_event(int timeout_ms)
         if (e.type != EV_NONE) { s_last_input_us = now; sdlog("input %d (%d,%d)", e.type, e.x, e.y); return e; }
         if (now >= deadline) return (event_t){ EV_TIMER, 0, 0 };
         /* Plugged into a computer: stay awake. Light sleep would kill the USB serial port (logs, flashing). */
-        if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000 && usb_serial_jtag_is_connected()) {
+        if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000 && usb_host_present()) {
             static int64_t s_usb_noted;
             if (now - s_usb_noted > 600000000) { s_usb_noted = now; ESP_LOGI(TAG, "USB host connected: not sleeping"); }
             vTaskDelay(pdMS_TO_TICKS(15));
@@ -566,13 +584,15 @@ static void board_init(void)
     gpio_config(&io);
     board_add(TOUCH_ADDR, &s_touch, &s_touch_ok);
     board_add(GAUGE_ADDR, &s_gauge, &s_gauge_ok);
+    board_add(CHG_ADDR, &s_chg, &s_chg_ok);
+    if (s_chg_ok) { uint8_t v = 0xff; reg_read(s_chg, 0x1E, &v); ESP_LOGW(TAG, "charger: status 0x%02x, VBUS type %d (1/2 = computer, 3+ = charger, 0 = none)", v, v & 7); }
     board_add(RTC_ADDR, &s_rtc, &s_rtc_ok);
     uint8_t cfg1 = 0; bool ok;
     reg_read(s_tca, 0x07, &cfg1);
     s_btn_idle = btn_read_raw(&ok);
     const battery_t bt = battery_read();
-    ESP_LOGW(TAG, "board: buttons idle 0x%02x (cfg 0x%02x), touch %s, gauge %s (%d%% %d mV %d mA), RTC %s",
-             s_btn_idle, cfg1, s_touch_ok ? "ok" : "MISSING", s_gauge_ok ? "ok" : "MISSING", bt.soc, bt.mv, bt.ma, s_rtc_ok ? "ok" : "MISSING");
+    ESP_LOGW(TAG, "board: buttons idle 0x%02x (cfg 0x%02x), charger %s, touch %s, gauge %s (%d%% %d mV %d mA), RTC %s",
+             s_btn_idle, cfg1, s_chg_ok ? "ok" : "MISSING", s_touch_ok ? "ok" : "MISSING", s_gauge_ok ? "ok" : "MISSING", bt.soc, bt.mv, bt.ma, s_rtc_ok ? "ok" : "MISSING");
     s_time_valid = rtc_load_system_time();
     cfg_load();
     if (cfg_get("ics", NULL)) {                            /* the calendar feature is gone: don't keep the private link */
