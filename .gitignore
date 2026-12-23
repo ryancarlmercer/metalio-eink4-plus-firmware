@@ -9,3 +9,4 @@ test-log.txt
 # never commit a flash backup: it holds Wi-Fi credentials, device tokens and per-device calibration
 backup/
 *.bak
+managed_components/

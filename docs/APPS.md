@@ -8,8 +8,9 @@
 | Clock | large clock, date and a month calendar |
 | Dashboard | Wi-Fi: current weather and a 7-day forecast |
 | Settings | change the settings below on the device; saved to `config.txt` |
-| Display test | grey levels and font samples |
-| About | firmware, battery, time and time zone, SD card, memory |
+| USB file transfer | the SD card appears as a drive on your computer (copy books, `update.bin`, edit `config.txt`). Eject it on the computer, then press POWER |
+| Update from SD card | installs `update.bin` from the top folder of the card (see below) |
+| About | firmware, battery, time and time zone, SD card, memory. VOL+ there opens the display test (grey levels, fonts) |
 | Power off | switches the device off (as stock does: TCA9555 P13 pulsed 15 times). Hold POWER to turn it on; it comes back to this firmware |
 | Boot stock firmware | saves a copy of this firmware to the SD card, then restarts into stock (see [DUAL-BOOT.md](DUAL-BOOT.md)) |
 
@@ -57,6 +58,23 @@ VOL+ refreshes now, POWER goes back.
 (An iCal calendar was tried and removed. Older builds read an `ics` setting; this one deletes that line from
 `config.txt` at start-up so the private link doesn't stay on the card.)
 
+## Updating
+
+Put the new `metalio-custom.bin`, renamed to `update.bin`, in the top folder of the SD card (USB file transfer
+is the easy way). **Update from SD card** shows what it found (name, version, build date, and whether it's
+the version already installed) and asks before going on. A running program can't overwrite its own flash
+slot, and the other slot is stock's, so the install is done by stock: the file is renamed to
+`Metalio-E-Ink4-Plus.bin`, the device restarts into stock, you choose **Upgrade**, and stock writes it into
+the second slot and starts it.
+
+## USB file transfer
+
+Shares the SD card with a computer over the USB cable, like stock's Cloud > USB panel. The board has an
+analog switch on GPIO36 that connects the USB-C data lines either to the chip's USB-Serial/JTAG (the COM
+port; GPIO36 high) or to its high-speed USB controller (GPIO36 low), which TinyUSB runs as a mass-storage
+device. While the drive is shown the COM port is gone, and the firmware can't use the card. Eject the drive
+on the computer before pressing POWER.
+
 ## Sleep
 
 After `sleep_after` seconds without input, the device light-sleeps. With `sleep_screen = 1`, the current
@@ -64,7 +82,8 @@ screen is saved to the card and a "Sleeping" screen is shown. Any button or a to
 screen comes back about a second later. The press or touch that woke it is ignored. The Clock and the
 Dashboard wake on their own timers and keep their own screens.
 
-While asleep, the USB serial port stops working. To flash over USB, restart the device into stock first.
+While asleep, the USB serial port stops working, so the device doesn't sleep while it's connected to a
+computer (USB data, not just a charger). On a charger or battery it sleeps as usual.
 
 ## Settings
 
@@ -86,6 +105,7 @@ be set on the device.
 | `full_every` | 8 | reader page turns between full refreshes |
 | `sleep_after` | 60 | seconds without input before sleeping; 0 = never |
 | `sleep_screen` | 1 | show the "Sleeping" screen (1) or leave the last screen up (0) |
+| `title` | Custom firmware | the title at the top of the home screen (Settings has a keyboard for it) |
 
 Other files the firmware keeps in `custom/`: `progress.txt` (reading positions), `screen.bin` (the screen
 saved during sleep) and `log.txt` (a short log of start-ups, sleeps, wakes and inputs, for debugging what

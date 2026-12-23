@@ -87,6 +87,7 @@ static void draw_footer(const char *s)
 #include "clock.inc"
 #include "dash.inc"
 #include "settings.inc"
+#include "usbdisk.inc"
 
 /* ---------------- home ---------------- */
 static const struct { const char *title, *sub; } s_home[] = {
@@ -94,6 +95,7 @@ static const struct { const char *title, *sub; } s_home[] = {
     { "Clock", "Time and calendar; sleeps between minutes" },
     { "Dashboard", "Weather and calendar over Wi-Fi" },
     { "Settings", "Time zone, clock, weather, sleep" },
+    { "USB file transfer", "The SD card as a drive on your computer" },
     { "Update from SD card", "Installs update.bin from the card" },
     { "About", "Battery, memory, storage" },
     { "Boot stock firmware", "Saves this firmware to SD, then restarts" },
@@ -101,15 +103,15 @@ static const struct { const char *title, *sub; } s_home[] = {
 };
 #define HOME_N  ((int)(sizeof(s_home) / sizeof(s_home[0])))
 #define HOME_Y0 120
-#define HOME_IH 124
-enum { HOME_BOOKS, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_UPDATE, HOME_ABOUT, HOME_STOCK, HOME_POWEROFF };
+#define HOME_IH 112
+enum { HOME_BOOKS, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_USB, HOME_UPDATE, HOME_ABOUT, HOME_STOCK, HOME_POWEROFF };
 
 static void home_item(int i, bool sel)
 {
     const int y = HOME_Y0 + i * HOME_IH;
     if (sel) { fb_rect(22, y + 6, SCR_W - 44, HOME_IH - 12, L_LIGHT); fb_frame(22, y + 6, SCR_W - 44, HOME_IH - 12, 3, L_BLACK); }
-    font_text(&font_title, 52, y + 64, s_home[i].title, 3, SCR_W - 100);
-    font_text(&font_small, 54, y + 100, s_home[i].sub, 2, SCR_W - 100);
+    font_text(&font_title, 52, y + 58, s_home[i].title, 3, SCR_W - 100);
+    font_text(&font_small, 54, y + 93, s_home[i].sub, 2, SCR_W - 100);
 }
 static void draw_home(int sel)
 {
@@ -481,6 +483,7 @@ void app_main(void)
         case HOME_CLOCK: app_clock(); break;
         case HOME_DASH: app_dashboard(); break;
         case HOME_SETTINGS: app_settings(); break;
+        case HOME_USB: app_usb_disk(); break;
         case HOME_UPDATE: if (app_update_from_sd()) { s_no_self_copy = true; open = HOME_STOCK; } break;
         case HOME_ABOUT: screen_about(); break;
         case HOME_POWEROFF: power_off_device(); break;

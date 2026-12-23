@@ -1,0 +1,4 @@
+## USB file transfer (the SD card as a USB drive) uses Espressif's TinyUSB wrapper, the same versions stock uses.
+dependencies:
+  espressif/esp_tinyusb: "2.4.0"
+  espressif/tinyusb: "0.21.0~6"

@@ -148,6 +148,14 @@ use it to pick a boot slot.
 | PCF8563 RTC | 0x51 | time registers from 0x02, BCD; seconds bit 7 = clock-integrity flag. Stock keeps **UTC** in it. |
 | SC7A20H accelerometer | 0x19 (0x18 alt) | not used; see the shared interrupt line below |
 
+## USB-C data switch (GPIO36)
+
+The USB-C data lines go through an analog switch driven by GPIO36 (stock `config.h`: `ANA_SW_GPIO`, hardware
+1.4). High (the default) connects them to the chip's USB-Serial/JTAG, the COM port. Low connects them to the
+high-speed USB OTG controller with its internal UTMI PHY, which stock (and this firmware's USB file transfer)
+runs as a TinyUSB mass-storage device. To switch back, disable the USJ pad, set GPIO36 high, wait ~250 ms,
+reset the USJ PHY defaults and enable the pad, so the computer sees a clean reconnect.
+
 ## Power off
 
 Stock switches the device off by pulsing TCA9555 **P13** (port 1 bit 3, an output, low when idle) high and low
