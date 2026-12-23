@@ -88,6 +88,7 @@ static void draw_footer(const char *s)
 #include "clock.inc"
 #include "dash.inc"
 #include "settings.inc"
+#include "wifi.inc"
 #include "usbdisk.inc"
 
 /* ---------------- home ---------------- */
@@ -300,6 +301,43 @@ static void draw_message(const char *title, const char *l1, const char *l2)
     if (l2) font_text_c(&font_body, SCR_W / 2, 500, l2, 3);
 }
 
+/* The SD copy is what stock installs when "Upgrade" is chosen at its start-up prompt. If it is an older build
+ * than the one running (e.g. this one was flashed over USB), accepting that prompt would quietly put the old
+ * build back. So at start-up an older copy is replaced with this one. A newer copy (a staged update) is kept. */
+static time_t build_time(const esp_app_desc_t *d)
+{
+    static const char mon[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    char m[4] = { 0 };
+    struct tm t = { 0 };
+    if (sscanf(d->date, "%3s %d %d", m, &t.tm_mday, &t.tm_year) != 3) return 0;
+    const char *p = strstr(mon, m);
+    if (!p) return 0;
+    t.tm_mon = (p - mon) / 3;
+    t.tm_year -= 1900;
+    sscanf(d->time, "%d:%d:%d", &t.tm_hour, &t.tm_min, &t.tm_sec);
+    return mktime(&t);
+}
+static void sd_copy_refresh(void)
+{
+    FILE *f = fopen(SD_FW_PATH, "rb");
+    if (!f) return;                                        /* none: written when booting stock, as before */
+    esp_app_desc_t d;
+    const bool ok = fseek(f, sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t), SEEK_SET) == 0 &&
+                    fread(&d, 1, sizeof(d), f) == sizeof(d) && d.magic_word == ESP_APP_DESC_MAGIC_WORD;
+    fclose(f);
+    const esp_app_desc_t *me = esp_app_get_description();
+    if (ok && !memcmp(d.app_elf_sha256, me->app_elf_sha256, sizeof(d.app_elf_sha256))) return;   /* already this one */
+    if (ok) { d.date[sizeof(d.date) - 1] = 0; d.time[sizeof(d.time) - 1] = 0; }
+    if (ok && !strcmp(d.project_name, me->project_name) && build_time(&d) > build_time(me)) {
+        ESP_LOGW(TAG, "sd copy: newer build on the card (%s %s), kept", d.date, d.time);
+        return;
+    }
+    size_t len = 0;
+    const esp_err_t err = sd_self_copy(&len);
+    sdlog("sd copy refreshed (was %s %s): %s", ok ? d.date : "?", ok ? d.time : "", esp_err_to_name(err));
+    ESP_LOGW(TAG, "sd copy: replaced an older copy (%s %s): %s", ok ? d.date : "?", ok ? d.time : "", esp_err_to_name(err));
+}
+
 /* ---------------- update from the SD card ----------------
  * A running app can't overwrite its own flash slot, and the other slot is stock's, so the install itself is
  * done by stock's SD upgrade: update.bin is checked, moved to the name stock looks for, and the device
@@ -463,6 +501,7 @@ static esp_err_t app_init(void)
     ESP_RETURN_ON_ERROR(fb_alloc(), TAG, "framebuffer");
     ESP_RETURN_ON_ERROR(pu_alloc(), TAG, "partial update tables");
     board_init();
+    sd_copy_refresh();
     s_sleep_screen = sleep_screen;
     s_auto_off = power_off_device;
     s_clock24 = cfg_int("clock24", 1);

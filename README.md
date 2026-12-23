@@ -28,7 +28,8 @@ including the dead ends, so the next person doesn't repeat them.
 | Front light (brightness and warmth) | working |
 | USB file transfer (the SD card as a drive on your computer) and update from the SD card | working |
 | Clock and month calendar | working |
-| Dashboard: Wi-Fi (stock's saved network), time sync, weather and 7-day forecast | working |
+| Dashboard: Wi-Fi, time sync, weather and 7-day forecast | working |
+| Wi-Fi setup on the device (scan, pick, password keyboard) | working |
 | Settings screen on the device, saved to `config.txt` | working |
 
 How to use it, the controls and the settings file: [docs/APPS.md](docs/APPS.md).

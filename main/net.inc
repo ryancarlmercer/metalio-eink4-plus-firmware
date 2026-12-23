@@ -1,5 +1,6 @@
 /*
- * Network: Wi-Fi with the networks saved by stock (read-only), time sync, HTTPS GET.
+ * Network: Wi-Fi with the networks set up on this firmware (custom/wifi.txt) and those saved by stock
+ * (read-only), time sync, HTTPS GET.
  * Wi-Fi runs only while the dashboard refreshes and is shut down right after, which also gives its RAM back.
  */
 #include "esp_wifi.h"
@@ -10,7 +11,7 @@
 #include "esp_crt_bundle.h"
 #include "freertos/event_groups.h"
 
-#define NET_MAX 6
+#define NET_MAX 6                                         /* per source: ours, then stock's */
 typedef struct { char ssid[33]; char pass[65]; } wifi_cred_t;
 
 /* JSON string value after "key": with escapes; returns the position after it, or NULL */
@@ -107,36 +108,132 @@ static void net_init_once(void)
     esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, net_event, NULL);
 }
 
-/* returns ESP_OK when connected; *why gets a short reason for the screen otherwise */
-static esp_err_t wifi_on(const char **why)
+/* networks set up on the device: custom/wifi.txt, "ssid<TAB>password" lines, most recent first */
+#define WIFI_SAVED CUSTOM_DIR "/wifi.txt"
+static int wifi_saved(wifi_cred_t *out, int max)
+{
+    FILE *f = fopen(WIFI_SAVED, "r");
+    if (!f) return 0;
+    char line[33 + 65 + 4];
+    int n = 0;
+    while (n < max && fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *tab = strchr(line, '\t');
+        if (!tab || tab == line) continue;
+        *tab = 0;
+        strlcpy(out[n].ssid, line, sizeof(out[n].ssid));
+        strlcpy(out[n].pass, tab + 1, sizeof(out[n].pass));
+        n++;
+    }
+    memset(line, 0, sizeof(line));
+    fclose(f);
+    return n;
+}
+/* puts ssid first in wifi.txt (replacing an older entry for it) */
+static bool wifi_save(const char *ssid, const char *pass)
 {
     wifi_cred_t *cr = calloc(NET_MAX, sizeof(wifi_cred_t));
-    if (!cr) { *why = "Out of memory"; return ESP_ERR_NO_MEM; }
-    const int n = stock_wifi_creds(cr, NET_MAX);
-    ESP_LOGI(TAG, "wifi: %d network(s) saved by stock", n);
-    if (n == 0) { free(cr); *why = "No Wi-Fi saved: connect once in stock"; return ESP_ERR_NOT_FOUND; }
+    if (!cr) return false;
+    const int n = wifi_saved(cr, NET_MAX);
+    FILE *f = fopen(WIFI_SAVED ".tmp", "w");
+    bool ok = f != NULL;
+    if (f) {
+        fprintf(f, "%s\t%s\n", ssid, pass);
+        for (int i = 0, k = 1; i < n && k < NET_MAX; i++)
+            if (strcmp(cr[i].ssid, ssid)) { fprintf(f, "%s\t%s\n", cr[i].ssid, cr[i].pass); k++; }
+        ok = fclose(f) == 0;
+    }
+    memset(cr, 0, NET_MAX * sizeof(wifi_cred_t));
+    free(cr);
+    if (ok) { unlink(WIFI_SAVED); ok = rename(WIFI_SAVED ".tmp", WIFI_SAVED) == 0; }
+    return ok;
+}
+/* the saved password for ssid (ours, then stock's), or false */
+static bool wifi_known(const char *ssid, char *pass, size_t sz)
+{
+    wifi_cred_t *cr = calloc(2 * NET_MAX, sizeof(wifi_cred_t));
+    if (!cr) return false;
+    int n = wifi_saved(cr, NET_MAX);
+    n += stock_wifi_creds(cr + n, NET_MAX);
+    bool found = false;
+    for (int i = 0; i < n && !found; i++) if (!strcmp(cr[i].ssid, ssid)) { strlcpy(pass, cr[i].pass, sz); found = true; }
+    memset(cr, 0, 2 * NET_MAX * sizeof(wifi_cred_t));
+    free(cr);
+    return found;
+}
+
+static esp_err_t wifi_start(void)
+{
+    if (s_wifi_on) return ESP_OK;
     wifi_init_config_t wc = WIFI_INIT_CONFIG_DEFAULT();
     wc.nvs_enable = 0;                                     /* never touch stock's NVS */
     esp_err_t err = esp_wifi_init(&wc);
-    if (err != ESP_OK) { free(cr); *why = "Wi-Fi start failed"; return err; }
+    if (err != ESP_OK) return err;
     s_wifi_on = true;
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_wifi_set_mode(WIFI_MODE_STA);
-    esp_wifi_start();
+    return esp_wifi_start();
+}
+static bool wifi_join(const char *ssid, const char *pass)
+{
+    wifi_config_t c = { 0 };
+    memcpy(c.sta.ssid, ssid, strnlen(ssid, sizeof(c.sta.ssid)));
+    memcpy(c.sta.password, pass, strnlen(pass, sizeof(c.sta.password)));
+    c.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
+    esp_wifi_set_config(WIFI_IF_STA, &c);
+    memset(&c, 0, sizeof(c));
+    xEventGroupClearBits(s_net_ev, NET_GOT_IP | NET_FAIL);
+    esp_wifi_connect();
+    const EventBits_t b = xEventGroupWaitBits(s_net_ev, NET_GOT_IP | NET_FAIL, pdTRUE, pdFALSE, pdMS_TO_TICKS(15000));
+    if (!(b & NET_GOT_IP)) esp_wifi_disconnect();
+    return b & NET_GOT_IP;
+}
+
+/* networks in range, strongest first, one entry per name; Wi-Fi must be started */
+typedef struct { char ssid[33]; int8_t rssi; bool open; } wifi_ap_t;
+static int wifi_scan(wifi_ap_t *out, int max)
+{
+    if (esp_wifi_scan_start(NULL, true) != ESP_OK) return 0;
+    uint16_t num = 24;
+    wifi_ap_record_t *r = calloc(num, sizeof(*r));
+    if (!r) { esp_wifi_clear_ap_list(); return 0; }
+    esp_wifi_scan_get_ap_records(&num, r);
+    int n = 0;
+    for (int i = 0; i < num; i++) {                        /* records come strongest first */
+        if (!r[i].ssid[0]) continue;                       /* hidden */
+        bool dup = false;
+        for (int k = 0; k < n && !dup; k++) dup = !strcmp(out[k].ssid, (const char *)r[i].ssid);
+        if (dup || n == max) continue;
+        strlcpy(out[n].ssid, (const char *)r[i].ssid, sizeof(out[n].ssid));
+        out[n].rssi = r[i].rssi;
+        out[n].open = r[i].authmode == WIFI_AUTH_OPEN;
+        n++;
+    }
+    free(r);
+    return n;
+}
+
+/* returns ESP_OK when connected; *why gets a short reason for the screen otherwise */
+static esp_err_t wifi_on(const char **why)
+{
+    wifi_cred_t *cr = calloc(2 * NET_MAX, sizeof(wifi_cred_t));
+    if (!cr) { *why = "Out of memory"; return ESP_ERR_NO_MEM; }
+    const int mine = wifi_saved(cr, NET_MAX);
+    int n = mine + stock_wifi_creds(cr + mine, NET_MAX);
+    ESP_LOGI(TAG, "wifi: %d network(s) set up here, %d saved by stock", mine, n - mine);
+    if (n == 0) { free(cr); *why = "No Wi-Fi set up: Settings > Wi-Fi network"; return ESP_ERR_NOT_FOUND; }
+    esp_err_t err = wifi_start();
+    if (err != ESP_OK) { free(cr); wifi_off(); *why = "Wi-Fi start failed"; return err; }
     err = ESP_FAIL;
     for (int i = 0; i < n && err != ESP_OK; i++) {
-        wifi_config_t c = { 0 };
-        memcpy(c.sta.ssid, cr[i].ssid, strlen(cr[i].ssid));
-        memcpy(c.sta.password, cr[i].pass, strlen(cr[i].pass));
-        c.sta.threshold.authmode = cr[i].pass[0] ? WIFI_AUTH_WPA_PSK : WIFI_AUTH_OPEN;
-        esp_wifi_set_config(WIFI_IF_STA, &c);
-        xEventGroupClearBits(s_net_ev, NET_GOT_IP | NET_FAIL);
-        esp_wifi_connect();
-        const EventBits_t b = xEventGroupWaitBits(s_net_ev, NET_GOT_IP | NET_FAIL, pdTRUE, pdFALSE, pdMS_TO_TICKS(15000));
-        ESP_LOGI(TAG, "wifi: network %d of %d: %s", i + 1, n, b & NET_GOT_IP ? "connected" : "failed");
-        if (b & NET_GOT_IP) err = ESP_OK; else esp_wifi_disconnect();
+        bool dup = false;                                  /* stock's copy of a network we already tried */
+        for (int k = 0; k < i && !dup; k++) dup = !strcmp(cr[k].ssid, cr[i].ssid) && !strcmp(cr[k].pass, cr[i].pass);
+        if (dup) continue;
+        const bool ok = wifi_join(cr[i].ssid, cr[i].pass);
+        ESP_LOGI(TAG, "wifi: network %d of %d: %s", i + 1, n, ok ? "connected" : "failed");
+        if (ok) err = ESP_OK;
     }
-    memset(cr, 0, NET_MAX * sizeof(wifi_cred_t));
+    memset(cr, 0, 2 * NET_MAX * sizeof(wifi_cred_t));
     free(cr);
     if (err != ESP_OK) { *why = "Couldn't join the saved Wi-Fi"; wifi_off(); }
     return err;

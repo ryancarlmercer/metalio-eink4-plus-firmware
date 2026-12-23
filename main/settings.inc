@@ -2,6 +2,7 @@
  * back to custom/config.txt on the card (comments and layout kept). Included from app_ui.inc. */
 
 static void draw_message(const char *title, const char *l1, const char *l2);
+static void app_wifi(void);
 
 typedef struct {
     const char *key, *label, *def;
@@ -16,8 +17,6 @@ static const char *const s_tz_vals[] = { "PST8PDT,M3.2.0,M11.1.0", "MST7MDT,M3.2
                                          "GMT0BST,M3.5.0/1,M10.5.0", "CET-1CEST,M3.5.0,M10.5.0/3", "" };
 static const char *const s_c24_names[] = { "24-hour", "12-hour" };
 static const char *const s_c24_vals[] = { "1", "0" };
-static const char *const s_wk_names[] = { "Monday", "Sunday" };
-static const char *const s_wk_vals[] = { "1", "0" };
 static const char *const s_units_names[] = { "Fahrenheit (\xC2\xB0" "F, mph)", "Celsius (\xC2\xB0" "C, km/h)" };
 static const char *const s_units_vals[] = { "f", "c" };
 static const char *const s_sleep_names[] = { "After 1 minute", "After 2 minutes", "After 5 minutes", "After 10 minutes",
@@ -43,9 +42,9 @@ static const char *const s_refr_vals[] = { "15", "30", "60", "120" };
 static const opt_t s_opts[] = {
     { "title", "Home screen title", NULL, 0, NULL, NULL },  /* opens the keyboard */
     { "light", "Front light", NULL, 0, NULL, NULL },        /* opens the light screen */
+    { "wifi", "Wi-Fi network", NULL, 0, NULL, NULL },       /* opens the Wi-Fi screen */
     OPT("tz", "Time zone", "", s_tz),
     OPT("clock24", "Clock", "1", s_c24),
-    OPT("week_start", "Calendar week starts on", "1", s_wk),
     OPT("units", "Weather units", "c", s_units),
     { "lat", "Weather location", NULL, 0, NULL, NULL },     /* opens the number pad */
     OPT("sleep_after", "Sleep", "60", s_sleep),
@@ -72,6 +71,11 @@ static void opt_value_text(int i, char *b, size_t n)
 {
     const opt_t *o = &s_opts[i];
     if (!o->n && !strcmp(o->key, "title")) { strlcpy(b, cfg_get("title", TITLE_DEFAULT), n); return; }
+    if (!o->n && !strcmp(o->key, "wifi")) {
+        wifi_cred_t c[1];
+        if (wifi_saved(c, 1)) { strlcpy(b, c[0].ssid, n); memset(c, 0, sizeof(c)); } else strlcpy(b, "Stock's saved network", n);
+        return;
+    }
     if (!o->n && !strcmp(o->key, "light")) {
         if (s_fl_bright > 0) snprintf(b, n, "On, %d%%, warmth %d%%", s_fl_bright, s_fl_warm); else strlcpy(b, "Off", n);
         return;
@@ -175,35 +179,40 @@ static void edit_location(void)
     }
 }
 
-/* ---- on-screen keyboard (for the home screen title) ---- */
+/* ---- on-screen keyboard (home screen title, Wi-Fi passwords) ---- */
 #define KB_Y0   330
 #define KB_KH   104
 #define KB_COLS 10
 #define KB_KW   ((SCR_W - 24) / KB_COLS)
-#define KB_MAX  28
-static const char *const s_kb_rows[2][4] = {
+#define KB_MAX  28                                          /* the title */
+#define KB_LONG 64                                          /* longest text: a WPA password is up to 63 */
+static const char *const s_kb_rows[3][4] = {
     { "1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-" },
     { "1234567890", "QWERTYUIOP", "ASDFGHJKL!", "ZXCVBNM?&:" },
+    { "1234567890", "!@#$%^&*()", "-_=+[]{};:", "'\",./\\?|~`" },
 };
-/* bottom rows: Shift (3 keys wide), Space (4), Delete (3); then Cancel (5), Save (5) */
-static void draw_keyboard(const char *label, const char *t, bool shift)
+/* bottom rows: Shift (2 keys wide), #+= (2), Space (3), Delete (3); then Cancel (5), Save (5) */
+static void draw_keyboard(const char *label, const char *hint, const char *t, int layer)
 {
     draw_header(label);
     fb_frame(24, 150, SCR_W - 48, 90, 4, L_BLACK);
-    font_text(&font_title, 44, 212, *t ? t : " ", 3, SCR_W - 88);
-    font_text(&font_small, 28, 290, "Tap the keys. Save keeps it, Cancel leaves it as it was.", 2, SCR_W - 56);
+    const int tw = SCR_W - 88;
+    const char *v = t;                                      /* long text: show its end */
+    while (*v && font_width(&font_title, v) > tw) v++;
+    font_text(&font_title, 44, 212, *v ? v : " ", 3, tw);
+    font_text(&font_small, 28, 290, hint, 2, SCR_W - 56);
     char k[2] = { 0, 0 };
     for (int r = 0; r < 4; r++)
         for (int c = 0; c < KB_COLS; c++) {
             const int x = 12 + c * KB_KW, y = KB_Y0 + r * KB_KH;
             fb_frame(x + 4, y + 4, KB_KW - 8, KB_KH - 8, 2, L_BLACK);
-            k[0] = s_kb_rows[shift][r][c];
+            k[0] = s_kb_rows[layer][r][c];
             font_text_c(&font_title, x + KB_KW / 2, y + 70, k, 3);
         }
-    static const struct { int c0, w; const char *t; } bot[3] = { { 0, 3, "Shift" }, { 3, 4, "Space" }, { 7, 3, "Delete" } };
-    for (int i = 0; i < 3; i++) {
+    static const struct { int c0, w; const char *t; } bot[4] = { { 0, 2, "Shift" }, { 2, 2, "#+=" }, { 4, 3, "Space" }, { 7, 3, "Delete" } };
+    for (int i = 0; i < 4; i++) {
         const int x = 12 + bot[i].c0 * KB_KW, y = KB_Y0 + 4 * KB_KH;
-        if (i == 0 && shift) fb_rect(x + 4, y + 4, bot[i].w * KB_KW - 8, KB_KH - 8, L_LIGHT);
+        if ((i == 0 && layer == 1) || (i == 1 && layer == 2)) fb_rect(x + 4, y + 4, bot[i].w * KB_KW - 8, KB_KH - 8, L_LIGHT);
         fb_frame(x + 4, y + 4, bot[i].w * KB_KW - 8, KB_KH - 8, 2, L_BLACK);
         font_text_c(&font_body, x + bot[i].w * KB_KW / 2, y + 64, bot[i].t, 3);
     }
@@ -213,40 +222,49 @@ static void draw_keyboard(const char *label, const char *t, bool shift)
         font_text_c(&font_body, x + w / 2, y + 64, i ? "Save" : "Cancel", 3);
     }
 }
-/* Returns true and fills out (size KB_MAX + 1) when the user saves. */
-static bool edit_text(const char *label, const char *start, char *out)
+/* Returns true and fills out (outsz bytes, at most KB_LONG + 1) when the user saves. trim drops leading and
+ * trailing spaces (a title; never a password). */
+static bool edit_text_ex(const char *label, const char *hint, const char *start, char *out, size_t outsz, bool trim)
 {
-    char t[KB_MAX + 1];
-    strlcpy(t, start, sizeof(t));
-    bool shift = false;
-    draw_keyboard(label, t, shift);
+    char t[KB_LONG + 1];
+    const size_t max = (outsz < sizeof(t) ? outsz : sizeof(t)) - 1;
+    strlcpy(t, start, max + 1);
+    int layer = 0;
+    draw_keyboard(label, hint, t, layer);
     show_full();
     while (s_fatal == ESP_OK) {
         const event_t e = wait_event(-1);
-        if (e.type == EV_HOME || e.type == EV_SELECT) return false;
+        if (e.type == EV_HOME || e.type == EV_SELECT) { memset(t, 0, sizeof(t)); return false; }
         if (e.type != EV_TAP || e.y < KB_Y0 || e.y >= KB_Y0 + 6 * KB_KH || e.x < 12 || e.x >= 12 + KB_COLS * KB_KW) continue;
         const int r = (e.y - KB_Y0) / KB_KH, c = (e.x - 12) / KB_KW;
         const size_t n = strlen(t);
         bool redraw_keys = false;
         if (r < 4) {
-            if (n < KB_MAX) { t[n] = s_kb_rows[shift][r][c]; t[n + 1] = 0; }
-            if (shift) { shift = false; redraw_keys = true; }      /* one capital, like a phone */
+            if (n < max) { t[n] = s_kb_rows[layer][r][c]; t[n + 1] = 0; }
+            if (layer == 1) { layer = 0; redraw_keys = true; }      /* one capital, like a phone */
         } else if (r == 4) {
-            if (c < 3) { shift = !shift; redraw_keys = true; }
-            else if (c < 7) { if (n < KB_MAX && n > 0) { t[n] = ' '; t[n + 1] = 0; } }
+            if (c < 2) { layer = layer == 1 ? 0 : 1; redraw_keys = true; }
+            else if (c < 4) { layer = layer == 2 ? 0 : 2; redraw_keys = true; }
+            else if (c < 7) { if (n < max && (n > 0 || !trim)) { t[n] = ' '; t[n + 1] = 0; } }
             else if (n) t[n - 1] = 0;
         } else {
-            if (c < 5) return false;
-            for (char *e2 = t + strlen(t); e2 > t && e2[-1] == ' '; ) *--e2 = 0;
-            strlcpy(out, t, KB_MAX + 1);
+            if (c < 5) { memset(t, 0, sizeof(t)); return false; }
+            if (trim) for (char *e2 = t + strlen(t); e2 > t && e2[-1] == ' '; ) *--e2 = 0;
+            strlcpy(out, t, outsz);
+            memset(t, 0, sizeof(t));
             return true;
         }
         if (redraw_keys) partial_prepare(0, 140, SCR_W, KB_Y0 + 5 * KB_KH - 140);
         else partial_prepare(24, 150, SCR_W - 48, 90);
-        draw_keyboard(label, t, shift);
+        draw_keyboard(label, hint, t, layer);
         partial_show();
     }
+    memset(t, 0, sizeof(t));
     return false;
+}
+static bool edit_text(const char *label, const char *start, char *out)
+{
+    return edit_text_ex(label, "Tap the keys. Save keeps it, Cancel leaves it as it was.", start, out, KB_MAX + 1, true);
 }
 
 static void settings_apply(void)
@@ -295,6 +313,11 @@ static void app_settings(void)
             char t[KB_MAX + 1];
             if (edit_text("Home screen title", cfg_get("title", TITLE_DEFAULT), t)) cfg_set("title", *t ? t : TITLE_DEFAULT);
             changed = true;
+            redraw = true;
+            continue;
+        }
+        if (!o->n && !strcmp(o->key, "wifi")) {                           /* Wi-Fi: its own screen, saves to wifi.txt */
+            app_wifi();
             redraw = true;
             continue;
         }

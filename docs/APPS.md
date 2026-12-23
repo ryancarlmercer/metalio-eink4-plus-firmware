@@ -68,7 +68,8 @@ date changes. The time comes from the real-time clock, which stock and the Dashb
 
 ## Dashboard
 
-Turns Wi-Fi on, using the networks **saved by stock** (it reads them, read-only), and then:
+Turns Wi-Fi on, trying the networks set up here first (Settings > Wi-Fi network), then those **saved by
+stock** (it reads them, read-only), and then:
 
 1. sets the clock from NTP and writes it to the real-time clock;
 2. fetches the weather from Open-Meteo (no account or key) for the location in Settings.
@@ -76,6 +77,17 @@ Turns Wi-Fi on, using the networks **saved by stock** (it reads them, read-only)
 Then Wi-Fi goes off again. The screen shows the current temperature, conditions and wind, and a 7-day forecast
 with highs, lows and the chance of rain. It refreshes every `refresh` minutes (at least 5) and sleeps in between.
 VOL+ refreshes now, POWER goes back.
+
+**Wi-Fi network** (in Settings) scans and lists the networks in range, strongest first, with signal bars
+and a "lock" on secured ones. Tap one, type its password (filled in if this firmware or stock already knows
+it), and Save: the device tests the connection, sets the clock while it's on, and saves the network to
+`custom/wifi.txt` on the card ("name<TAB>password" lines, most recent first, up to 6). The password is kept in
+plain text there, as stock keeps its own copy unencrypted in its settings, so delete that file before giving
+the card to someone. Wi-Fi needs the framebuffer's RAM, so the screen is drawn before and after each scan or
+test, never during.
+
+The on-screen keyboard (title, passwords) has Shift (one capital), **#+=** for symbols, Space and Delete; it
+takes up to 63 characters and shows the end of long text.
 
 (An iCal calendar was tried and removed. Older builds read an `ics` setting; this one deletes that line from
 `config.txt` at start-up so the private link doesn't stay on the card.)
@@ -88,6 +100,11 @@ the version already installed) and asks before going on. A running program can't
 slot, and the other slot is stock's, so the install is done by stock: the file is renamed to
 `Metalio-E-Ink4-Plus.bin`, the device restarts into stock, you choose **Upgrade**, and stock writes it into
 the second slot and starts it.
+
+Stock offers that same Upgrade at every start-up while a `Metalio-E-Ink4-Plus.bin` is on the card. If that
+file is an older build than the one running (say this one was flashed over USB), accepting the prompt would
+quietly put the old build back. So at start-up this firmware replaces an older copy with itself; a newer
+copy (a staged update) is left alone.
 
 ## USB file transfer
 
@@ -132,7 +149,7 @@ be set on the device.
 |---|---|---|
 | `tz` | stock's UTC offset | POSIX time zone, e.g. `EST5EDT,M3.2.0,M11.1.0`, `GMT0BST,M3.5.0/1,M10.5.0`. Gives daylight saving, which stock's offset doesn't. |
 | `clock24` | 1 | 24-hour (1) or 12-hour (0) clock |
-| `week_start` | 1 | first day of the calendar week: 1 = Monday, 0 = Sunday |
+| `week_start` | 1 | first day of the calendar week: 1 = Monday, 0 = Sunday (config.txt only) |
 | `lat`, `lon` | none | location for the weather |
 | `units` | c | `c` (°C, km/h) or `f` (°F, mph) |
 | `refresh` | 30 | minutes between Dashboard refreshes |
