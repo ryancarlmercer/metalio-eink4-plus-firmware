@@ -32,8 +32,9 @@ How to use it, the controls and the settings file: [docs/APPS.md](docs/APPS.md).
 
 ## Installing (no PC tools needed)
 
-1. Build it (below), or take `metalio-custom.bin` from a release.
-2. Copy it to the **root** of the device's microSD card, renamed to exactly `Metalio-E-Ink4-Plus.bin`.
+1. Download `Metalio-E-Ink4-Plus.bin` from the [latest release](https://github.com/ryancarlmercer/metalio-eink4-plus-firmware/releases/latest),
+   or build it (below) and rename `metalio-custom.bin` to exactly `Metalio-E-Ink4-Plus.bin`.
+2. Copy it to the **root** (top folder) of the device's microSD card.
 3. Restart the device. Stock says it found new firmware on the SD card: choose **Upgrade**.
    It installs into the second slot and boots it.
 4. To go back to stock, choose **Boot stock firmware** in the menu. Before restarting, the custom firmware
