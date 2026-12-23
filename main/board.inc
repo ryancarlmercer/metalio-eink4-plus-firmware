@@ -285,10 +285,25 @@ static wake_t board_sleep(int64_t max_us)
     reg_read(s_tca, 0x00, &v);                              /* reading both input ports re-arms the TCA INT line */
     reg_read(s_tca, 0x01, &v);
     for (int i = 0; i < 10 && !gpio_get_level(PIN_TCA_INT); i++) { vTaskDelay(pdMS_TO_TICKS(10)); reg_read(s_tca, 0x00, &v); reg_read(s_tca, 0x01, &v); }
-    if (!gpio_get_level(PIN_TCA_INT) || (s_touch_ok && !gpio_get_level(PIN_TOUCH_INT))) return WAKE_INPUT;
+    /* An input line that is already low would wake us at once. If it stays low with no input behind it
+     * (seen on the touch line after a touch), sleep anyway without that wake source, and say so. */
+    static int64_t s_tca_low_since, s_touch_low_since;
+    const int64_t t_now = esp_timer_get_time();
+    const bool tca_low = !gpio_get_level(PIN_TCA_INT), touch_low = s_touch_ok && !gpio_get_level(PIN_TOUCH_INT);
+    if (!tca_low) s_tca_low_since = 0; else if (!s_tca_low_since) s_tca_low_since = t_now;
+    if (!touch_low) s_touch_low_since = 0; else if (!s_touch_low_since) s_touch_low_since = t_now;
+    const bool tca_stuck = tca_low && t_now - s_tca_low_since > 2000000;
+    const bool touch_stuck = touch_low && t_now - s_touch_low_since > 2000000;
+    if ((tca_low && !tca_stuck) || (touch_low && !touch_stuck)) { vTaskDelay(pdMS_TO_TICKS(20)); return WAKE_INPUT; }
+    if (tca_stuck || touch_stuck) {
+        uint8_t g = 0xff;
+        if (s_touch_ok) reg_read(s_touch, 0xA4, &g);
+        ESP_LOGW(TAG, "sleep: %s%s INT stuck low, not used as a wake source this time (touch G_MODE 0x%02x)",
+                 tca_stuck ? "button" : "", touch_stuck ? (tca_stuck ? " and touch" : "touch") : "", g);
+    }
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
-    gpio_wakeup_enable(PIN_TCA_INT, GPIO_INTR_LOW_LEVEL);
-    if (s_touch_ok) gpio_wakeup_enable(PIN_TOUCH_INT, GPIO_INTR_LOW_LEVEL);
+    if (!tca_stuck) gpio_wakeup_enable(PIN_TCA_INT, GPIO_INTR_LOW_LEVEL);
+    if (s_touch_ok && !touch_stuck) gpio_wakeup_enable(PIN_TOUCH_INT, GPIO_INTR_LOW_LEVEL);
     esp_sleep_enable_gpio_wakeup();
     if (max_us > 0) esp_sleep_enable_timer_wakeup(max_us);
     ESP_LOGI(TAG, "sleep (%lld s max)", max_us / 1000000);
