@@ -38,6 +38,16 @@ In rough order of how long each took to find. Details are in the other docs.
     wake finds nothing made waking take 2–6 s (10–15 wake/sleep cycles). Stay awake a few seconds after a wake.
 14. A C string like `"\xE2\x80\x9CBut"` is wrong: the hex escape swallows the following hex digits (`B`).
     End the literal after the escape (`"\xE2\x80\x9C" "But"`).
+16. **Don't give picolibc a buffer with `setvbuf()`.** ESP-IDF 6 uses picolibc; writing an EPUB's text through
+    a static 4 KB buffer given to `setvbuf()` wrote past it, into the variable after it (the read-only copy of
+    stock's NVS partition). It crashed only later, at the next NVS read (Wi-Fi), with the letter "A" as a
+    pointer. Buffer output yourself.
+17. **Switch Wi-Fi off in order.** `esp_wifi_disconnect()` then `esp_wifi_deinit()` crashed now and then: the
+    disconnect event makes lwIP release the DHCP lease from its own task, after the driver was freed (a load
+    fault in `wifi_transmit_wrap`). Call `esp_netif_dhcpc_stop()` first, wait for the disconnect event, then
+    stop and deinit (and `esp_netif_dhcpc_start()` again before the next connect).
+18. After a crash (panic restart) into stock, stock failed to start its PSRAM and kept restarting until the
+    device was switched off and on. An ordinary restart into stock (Boot stock firmware) doesn't do this.
 
 ## Method that worked
 

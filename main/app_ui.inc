@@ -89,11 +89,13 @@ static void draw_footer(const char *s)
 #include "dash.inc"
 #include "settings.inc"
 #include "wifi.inc"
+#include "gutenberg.inc"
 #include "usbdisk.inc"
 
 /* ---------------- home ---------------- */
 static const struct { const char *title, *sub; } s_home[] = {
-    { "Books", "Read .txt books from the SD card" },
+    { "Books", "Read .txt and EPUB books from the SD card" },
+    { "Free books", "Download from Project Gutenberg over Wi-Fi" },
     { "Clock", "Time and calendar; sleeps between minutes" },
     { "Dashboard", "Weather and 7-day forecast over Wi-Fi" },
     { "Settings", "Front light, reader, time, weather, sleep" },
@@ -105,15 +107,15 @@ static const struct { const char *title, *sub; } s_home[] = {
 };
 #define HOME_N  ((int)(sizeof(s_home) / sizeof(s_home[0])))
 #define HOME_Y0 120
-#define HOME_IH 112
-enum { HOME_BOOKS, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_USB, HOME_UPDATE, HOME_ABOUT, HOME_STOCK, HOME_POWEROFF };
+#define HOME_IH 102
+enum { HOME_BOOKS, HOME_FREE, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_USB, HOME_UPDATE, HOME_ABOUT, HOME_STOCK, HOME_POWEROFF };
 
 static void home_item(int i, bool sel)
 {
     const int y = HOME_Y0 + i * HOME_IH;
     if (sel) { fb_rect(22, y + 6, SCR_W - 44, HOME_IH - 12, L_LIGHT); fb_frame(22, y + 6, SCR_W - 44, HOME_IH - 12, 3, L_BLACK); }
-    font_text(&font_title, 52, y + 58, s_home[i].title, 3, SCR_W - 100);
-    font_text(&font_small, 54, y + 93, s_home[i].sub, 2, SCR_W - 100);
+    font_text(&font_title, 52, y + 54, s_home[i].title, 3, SCR_W - 100);
+    font_text(&font_small, 54, y + 86, s_home[i].sub, 2, SCR_W - 100);
 }
 static void draw_home(int sel)
 {
@@ -582,6 +584,7 @@ void app_main(void)
         if (open == HOME_STOCK) break;
         switch (open) {
         case HOME_BOOKS: app_books(); break;
+        case HOME_FREE: app_gutenberg(); break;
         case HOME_CLOCK: app_clock(); break;
         case HOME_DASH: app_dashboard(); break;
         case HOME_SETTINGS: app_settings(); break;

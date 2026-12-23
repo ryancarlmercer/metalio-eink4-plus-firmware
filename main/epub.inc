@@ -268,6 +268,7 @@ typedef struct {
     int nspine;
     /* text output */
     FILE *out;
+    char *ob; int obn; bool oerr;             /* our own output buffer (see ep_flush) */
     long written;
     int pend_nl; bool pend_space, line_start, c2;
     char skip[12];
@@ -348,14 +349,28 @@ static void ep_on_tag_opf(xtok_t *t, const char *tag)
 }
 
 /* text output: whitespace collapsed, paragraphs on their own lines, a blank line around headings */
+/* Output is buffered here, not with setvbuf(): picolibc (ESP-IDF 6) wrote past a 4 KB buffer given to
+ * setvbuf() and overwrote the variable after it (2026-12-23: book text in the stock-NVS partition copy,
+ * which crashed the next flash read). */
+#define EP_OB 4096
+static void ep_flush(ep_t *e)
+{
+    if (e->obn && fwrite(e->ob, 1, e->obn, e->out) != (size_t)e->obn) e->oerr = true;
+    e->obn = 0;
+}
+static inline void ep_putc(ep_t *e, char c)
+{
+    e->ob[e->obn++] = c;
+    if (e->obn == EP_OB) ep_flush(e);
+}
 static void ep_put(ep_t *e, const char *s, int n)
 {
     if (e->written) {
-        if (e->pend_nl) { for (int i = 0; i < e->pend_nl; i++) fputc('\n', e->out); e->written += e->pend_nl; e->line_start = true; }
-        else if (e->pend_space && !e->line_start) { fputc(' ', e->out); e->written++; }
+        if (e->pend_nl) { for (int i = 0; i < e->pend_nl; i++) ep_putc(e, '\n'); e->written += e->pend_nl; e->line_start = true; }
+        else if (e->pend_space && !e->line_start) { ep_putc(e, ' '); e->written++; }
     }
     e->pend_nl = 0; e->pend_space = false;
-    fwrite(s, 1, n, e->out);
+    for (size_t k = 0; k < (size_t)n; k++) ep_putc(e, s[k]);
     e->written += n;
     e->line_start = false;
 }
@@ -453,8 +468,7 @@ static const char *epub_convert(const char *src, const char *dst_tmp, char *titl
     mkdir(EPUB_DIR, 0775);
     e->out = fopen(dst_tmp, "w");
     if (!e->out) { err = "can't write to the SD card"; goto done; }
-    static char obuf[4096];
-    setvbuf(e->out, obuf, _IOFBF, sizeof(obuf));
+    if (!(e->ob = malloc(EP_OB))) { err = "not enough memory"; goto done; }
     int missing = 0;
     for (int i = 0; i < e->nspine; i++) {
         if (!e->spine_loc[i].found) { missing++; continue; }
@@ -464,8 +478,9 @@ static const char *epub_convert(const char *src, const char *dst_tmp, char *titl
         if (!zip_stream(&e->z, &e->spine_loc[i], ep_feed, t)) missing++;
         vTaskDelay(1);
     }
-    fputc('\n', e->out);
-    if (fclose(e->out)) err = "can't write to the SD card";
+    ep_putc(e, '\n');
+    ep_flush(e);
+    if (fclose(e->out) || e->oerr) err = "can't write to the SD card";
     e->out = NULL;
     ESP_LOGI(TAG, "epub: %d chapters (%d unreadable), %ld bytes of text", e->nspine, missing, e->written);
     if (!err && e->written < 2) err = "no text found";
@@ -473,7 +488,7 @@ done:
     if (e) {
         if (e->out) fclose(e->out);
         if (e->z.f) fclose(e->z.f);
-        free(e->z.in); free(e->z.dict); free(e->z.d); free(e->pool);
+        free(e->z.in); free(e->z.dict); free(e->z.d); free(e->pool); free(e->ob);
     }
     free(e); free(t);
     if (err && dst_tmp) unlink(dst_tmp);
@@ -506,7 +521,8 @@ static bool epub_title(const char *name, char *t, size_t sz)
     const char *err = epub_convert(src, NULL, title, sizeof(title));
     ESP_LOGI(TAG, "epub title: %s -> %s", name, err ? err : title);
     mkdir(EPUB_DIR, 0775);
-    if ((f = fopen(EP_TITLES, "a"))) { fprintf(f, "%s\t%s\n", key, title); fclose(f); }   /* empty = none: not looked up again */
+    /* empty = none: not looked up again; but a failure such as no memory (right after Wi-Fi) is not cached */
+    if ((!err || !strcmp(err, "no title")) && (f = fopen(EP_TITLES, "a"))) { fprintf(f, "%s\t%s\n", key, title); fclose(f); }
     strlcpy(t, title, sz);
     return t[0] != 0;
 }

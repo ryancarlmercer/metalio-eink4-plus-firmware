@@ -89,8 +89,15 @@ static void net_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 static void wifi_off(void)
 {
     if (!s_wifi_on) return;
-    esp_wifi_disconnect();
+    /* Release the DHCP lease now, while the driver is up. Left to the disconnect event, lwIP sent the release
+     * from its own task after esp_wifi_deinit() had freed the driver: a load fault in wifi_transmit_wrap
+     * (2026-12-23, right after a Gutenberg list). Then wait for the disconnect to be handled before tearing down. */
+    esp_netif_dhcpc_stop(s_sta);
+    xEventGroupClearBits(s_net_ev, NET_FAIL);
+    if (esp_wifi_disconnect() == ESP_OK) xEventGroupWaitBits(s_net_ev, NET_FAIL, pdTRUE, pdFALSE, pdMS_TO_TICKS(1000));
+    vTaskDelay(pdMS_TO_TICKS(100));                        /* let the event and lwIP tasks finish with it */
     esp_wifi_stop();
+    vTaskDelay(pdMS_TO_TICKS(50));
     esp_wifi_deinit();
     s_wifi_on = false;
     ESP_LOGI(TAG, "wifi off, heap free %u", (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
@@ -170,6 +177,7 @@ static esp_err_t wifi_start(void)
     esp_err_t err = esp_wifi_init(&wc);
     if (err != ESP_OK) return err;
     s_wifi_on = true;
+    esp_netif_dhcpc_start(s_sta);                          /* stopped by wifi_off(); starts once the link is up */
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_wifi_set_mode(WIFI_MODE_STA);
     return esp_wifi_start();

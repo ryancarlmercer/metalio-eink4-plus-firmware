@@ -5,6 +5,7 @@
 | Item | What it does |
 |---|---|
 | Books | the reader: plain text and EPUB |
+| Free books | browse, search and download books from Project Gutenberg over Wi-Fi (see below) |
 | Clock | large clock, date and a month calendar |
 | Dashboard | Wi-Fi: current weather and a 7-day forecast |
 | Settings | change the settings below on the device; saved to `config.txt` |
@@ -64,6 +65,23 @@ Free books: Project Gutenberg's EPUB or "Plain Text UTF-8" downloads.
   with the start of each page; tap one to jump there, or its X to delete it. Bookmarks are kept in
   `custom/bookmarks.txt`.
 - Front light, and Close the book. The HOME key below the screen also closes the book.
+
+## Free books
+
+Project Gutenberg's free books over Wi-Fi (`main/gutenberg.inc`). It opens on the most popular books; Search
+(top right) takes a title or author (saving it empty goes back to the popular list). More > and < Back, a
+swipe or the keys below the screen page through 8 at a time, fetching the next 25 when needed. Picking a book
+shows its title and author; "Download and read" saves the EPUB without images to `books/Title (pgNUMBER).epub`
+and opens it. A book already on the card opens straight away.
+
+- Lists come from Gutenberg's OPDS catalogue, `https://www.gutenberg.org/ebooks/search.opds/?sort_order=downloads`
+  or `?query=WORDS`, with `&start_index=N` (25 a page, under 60 KB, answers in under a second). Each `<entry>`
+  has `<id>.../ebooks/NUMBER.opds</id>`, `<title>` and `<content>` (the author); entries whose id is not a book
+  number (search results start with "Authors" and "Subjects") are skipped. It is parsed as it arrives.
+- gutendex.com (JSON) was tried first and did not answer within 40 s.
+- The book is `https://www.gutenberg.org/cache/epub/NUMBER/pgNUMBER.epub`, streamed to the card.
+- Every fetch connects to Wi-Fi with the framebuffer given back (as the Dashboard does), so each page of the
+  list takes a few seconds.
 
 ## Clock
 
