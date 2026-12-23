@@ -103,6 +103,11 @@ static int touch_read(int *x, int *y)
 {
     uint8_t b[5];
     if (!s_touch_ok || reg_read_n(s_touch, 0x02, b, 5) != ESP_OK) return TOUCH_NONE;
+    static uint8_t last[5];
+    if (memcmp(last, b, 5)) {                                  /* diagnostics: every change of the raw report */
+        memcpy(last, b, 5);
+        ESP_LOGI(TAG, "touch raw %02x %02x %02x %02x %02x", b[0], b[1], b[2], b[3], b[4]);
+    }
     const int n = b[0] & 0x0F;
     if (n == 0 || n > 2) return TOUCH_UP;
     *x = ((b[1] & 0x0F) << 8) | b[2];
@@ -429,8 +434,11 @@ static wake_t board_sleep(int64_t max_us)
 #define FL_DUTY_MAX   1023
 static bool s_fl_ok;
 static int s_fl_bright, s_fl_warm = 50;                     /* 0..100 each; bright 0 = off */
+static void fl_init(void);
+static bool s_fl_inited;
 static void fl_output(int bright)
 {
+    if (!s_fl_inited) { if (bright == 0) return; fl_init(); }
     if (!s_fl_ok) return;
     const uint32_t duty = (uint32_t)FL_DUTY_MAX * bright * FL_MAX_PCT / 10000;
     const uint32_t cool_mix = 2 * (100 - s_fl_warm) > 100 ? 100 : 2 * (100 - s_fl_warm);
@@ -442,6 +450,8 @@ static void fl_output(int bright)
 }
 static void fl_init(void)
 {
+    s_fl_inited = true;
+    ESP_LOGW(TAG, "front light: setting up LEDC on GPIO%d/%d", PIN_FL_COOL, PIN_FL_WARM);
     const ledc_timer_config_t t = { .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_10_BIT,
                                     .timer_num = LEDC_TIMER_0, .freq_hz = 20000, .clk_cfg = LEDC_AUTO_CLK };
     esp_err_t err = ledc_timer_config(&t);
@@ -599,7 +609,7 @@ static void board_init(void)
     time_zone_setup();
     s_sleep_after_s = cfg_int("sleep_after", 60);
     s_sleep_screen_on = cfg_int("sleep_screen", 1) != 0;
-    fl_init();
+    s_fl_ok = true;                                        /* LEDC is set up on first use */
     fl_set(cfg_int("light", 0), cfg_int("light_warmth", 50));
     s_last_input_us = esp_timer_get_time();
 }
