@@ -6,16 +6,33 @@
  * /custom/progress.txt on the card.
  *
  * Reader keys: VOL- or a tap on the right two thirds / swipe left / the NEXT key = next page; VOL+, a tap on the
- * left third, swipe right or PREV = previous page; POWER or HOME = back to the library.
+ * left third, swipe right or PREV = previous page; POWER or a tap at the top of the page = the reader menu
+ * (text size, margins, go to, bookmarks, front light); HOME = back to the library.
+ * Text size and margins are config.txt settings (read_size s/m/l/xl, read_margins narrow/normal/wide).
+ * Bookmarks are kept in /custom/bookmarks.txt as "offset<TAB>file name" lines.
  */
 #define BOOKS_MAX     120
 #define BOOK_NAME_MAX 96
-#define RD_X0         34
-#define RD_X1         (SCR_W - 34)
 #define RD_Y0         44
 #define RD_Y1         1138                 /* last baseline must fit above this */
-#define RD_LINE       44
-#define RD_PARA_GAP   10
+#define RD_MENU_Y     110                  /* a tap above this opens the reader menu */
+static const font_t *s_rfont = &font_body;
+static int s_rline = 44, s_rgap = 10, s_rx0 = 34, s_rx1 = SCR_W - 34;
+#define RD_X0         s_rx0
+#define RD_X1         s_rx1
+#define RD_LINE       s_rline
+#define RD_PARA_GAP   s_rgap
+static void rd_style(void)
+{
+    const char *z = cfg_get("read_size", "m"), *m = cfg_get("read_margins", "normal");
+    if (!strcmp(z, "s")) { s_rfont = &font_small; s_rline = 36; }
+    else if (!strcmp(z, "l")) { s_rfont = &font_read_l; s_rline = 54; }
+    else if (!strcmp(z, "xl")) { s_rfont = &font_title; s_rline = 64; }
+    else { s_rfont = &font_body; s_rline = 44; }
+    s_rgap = s_rline / 4;
+    const int mx = !strcmp(m, "narrow") ? 18 : !strcmp(m, "wide") ? 72 : 34;
+    s_rx0 = mx; s_rx1 = SCR_W - mx;
+}
 #define RD_BUF        8192
 #define RD_HIST       64
 
@@ -138,7 +155,7 @@ static long rd_layout(long off, bool draw)
     const int n = (int)fread(s_rbuf, 1, RD_BUF - 1, s_bf);
     s_rbuf[n] = 0;
     const bool at_eof = off + n >= s_bsize;
-    const font_t *f = &font_body;
+    const font_t *f = s_rfont;
     const int maxw = RD_X1 - RD_X0, space = font_cp_width(f, ' ');
     int y = RD_Y0 + f->ascent;
     int i = 0;
@@ -219,10 +236,18 @@ static long rd_prev(long cur)
     return prev;
 }
 
+static int bmk_list(const char *name, long *out, int max);
+static long s_bm[40];                                      /* this book's bookmarks, for the page ribbon */
+static int s_nbm;
 static void rd_draw(const char *name, long off, long *next)
 {
     fb_fill(L_WHITE);
     *next = rd_layout(off, true);
+    for (int i = 0; i < s_nbm; i++)
+        if (s_bm[i] == off) {                              /* a bookmark ribbon in the top right corner */
+            fb_rect(SCR_W - 62, 0, 30, 44, L_BLACK);
+            for (int r = 0; r < 12; r++) { fb_rect(SCR_W - 62, 44 + r, 14 - r, 1, L_BLACK); fb_rect(SCR_W - 46 + r, 44 + r, 14 - r, 1, L_BLACK); }
+        }
     /* footer: title, progress bar, percentage */
     char t[BOOK_NAME_MAX];
     strlcpy(t, name, sizeof(t));
@@ -236,6 +261,289 @@ static void rd_draw(const char *name, long off, long *next)
     font_text_r(&font_small, RD_X1, 1200, p, 3);
 }
 
+/* ---- bookmarks: lines "offset<TAB>file name" ---- */
+#define BMK_PATH CUSTOM_DIR "/bookmarks.txt"
+#define BMK_MAX  40
+static int bmk_list(const char *name, long *out, int max)
+{
+    FILE *f = fopen(BMK_PATH, "r");
+    if (!f) return 0;
+    char line[BOOK_NAME_MAX + 24];
+    int n = 0;
+    while (fgets(line, sizeof(line), f) && n < max) {
+        char *tab = strchr(line, '\t');
+        if (!tab) continue;
+        tab[strcspn(tab, "\r\n")] = 0;
+        if (!strcmp(tab + 1, name)) out[n++] = atol(line);
+    }
+    fclose(f);
+    for (int i = 1; i < n; i++)                             /* in book order */
+        for (int j = i; j > 0 && out[j - 1] > out[j]; j--) { const long t = out[j]; out[j] = out[j - 1]; out[j - 1] = t; }
+    return n;
+}
+/* add (add = true) or remove one bookmark of a book */
+static void bmk_edit(const char *name, long off, bool add)
+{
+    FILE *in = fopen(BMK_PATH, "r"), *out = fopen(BMK_PATH ".tmp", "w");
+    if (!out) { if (in) fclose(in); return; }
+    char line[BOOK_NAME_MAX + 24];
+    while (in && fgets(line, sizeof(line), in)) {
+        char *tab = strchr(line, '\t');
+        if (!tab) continue;
+        char nm[BOOK_NAME_MAX];
+        strlcpy(nm, tab + 1, sizeof(nm));
+        nm[strcspn(nm, "\r\n")] = 0;
+        if (!strcmp(nm, name) && atol(line) == off) continue;   /* drop it (and never keep a duplicate) */
+        fputs(line, out);
+    }
+    if (add) fprintf(out, "%ld\t%s\n", off, name);
+    if (in) fclose(in);
+    fclose(out);
+    unlink(BMK_PATH);
+    rename(BMK_PATH ".tmp", BMK_PATH);
+}
+/* a short line of the book's text at off, for the bookmark list */
+static void rd_snippet(long off, char *out, size_t n)
+{
+    char b[96];
+    fseek(s_bf, off, SEEK_SET);
+    const size_t k = fread(b, 1, sizeof(b) - 1, s_bf);
+    b[k] = 0;
+    size_t j = 0;
+    bool sp = true;
+    for (size_t i = 0; i < k && j + 1 < n; i++) {
+        const char c = b[i] == '\n' || b[i] == '\r' || b[i] == '\t' ? ' ' : b[i];
+        if (c == ' ' && sp) continue;
+        sp = c == ' ';
+        out[j++] = c;
+    }
+    while (j > 0 && (out[j - 1] & 0xC0) == 0x80) j--;     /* don't end inside a UTF-8 character */
+    if (j > 0 && (out[j - 1] & 0x80)) j--;
+    out[j] = 0;
+}
+static int rd_pct(long off) { return s_bsize ? (int)((int64_t)off * 100 / s_bsize) : 0; }
+
+/* page start near a byte offset: after the next line break if one is close, else after the next space */
+static long rd_align(long off)
+{
+    if (off <= 0) return 0;
+    if (off >= s_bsize) off = s_bsize - 1;
+    fseek(s_bf, off, SEEK_SET);
+    long sp = -1;
+    for (int i = 0; i < 3000; i++) {
+        const int c = fgetc(s_bf);
+        if (c == EOF) break;
+        if (c == '\n') return off + i + 1 < s_bsize ? off + i + 1 : off;
+        if (c == ' ' && sp < 0) sp = off + i + 1;
+    }
+    return sp >= 0 ? sp : off;
+}
+
+/* ---- "Go to" screen: a bar to tap and -10/-1/+1/+10 buttons. Returns the percentage, or -1. ---- */
+#define GO_BAR_Y 330
+static void draw_goto(int pct)
+{
+    draw_header("Go to");
+    char s[24];
+    snprintf(s, sizeof(s), "%d%%", pct);
+    font_text_c(&font_title, SCR_W / 2, 260, s, 3);
+    fb_frame(40, GO_BAR_Y, SCR_W - 80, 70, 3, L_BLACK);
+    fb_rect(46, GO_BAR_Y + 6, (SCR_W - 92) * pct / 100, 58, L_DARK);
+    font_text_c(&font_small, SCR_W / 2, GO_BAR_Y + 110, "Tap the bar, or use the buttons", 2);
+    static const char *const lab[4] = { "-10", "-1", "+1", "+10" };
+    const int bw = (SCR_W - 80) / 4;
+    for (int i = 0; i < 4; i++) {
+        fb_frame(40 + i * bw + 6, 500, bw - 12, 110, 3, L_BLACK);
+        font_text_c(&font_title, 40 + i * bw + bw / 2, 572, lab[i], 3);
+    }
+    fb_frame(40, 700, (SCR_W - 80) / 2 - 10, 110, 3, L_BLACK);
+    font_text_c(&font_title, 40 + (SCR_W - 80) / 4, 772, "Cancel", 3);
+    fb_frame(SCR_W / 2 + 10, 700, (SCR_W - 80) / 2 - 10, 110, 3, L_BLACK);
+    font_text_c(&font_title, SCR_W / 2 + 10 + (SCR_W - 80) / 4, 772, "Go", 3);
+    draw_footer("VOL+ / VOL-: 1%    POWER: go");
+}
+static int rd_goto(int pct)
+{
+    draw_goto(pct);
+    show_full();
+    while (s_fatal == ESP_OK) {
+        const event_t e = wait_event(-1);
+        int p = pct;
+        if (e.type == EV_HOME) return -1;
+        if (e.type == EV_SELECT) return pct;
+        if (e.type == EV_UP) p++;
+        else if (e.type == EV_DOWN) p--;
+        else if (e.type == EV_TAP) {
+            if (e.y >= GO_BAR_Y - 20 && e.y < GO_BAR_Y + 90) p = (e.x - 46) * 100 / (SCR_W - 92);
+            else if (e.y >= 500 && e.y < 610) { static const int d[4] = { -10, -1, 1, 10 }; p += d[(e.x - 40) * 4 / (SCR_W - 80) & 3]; }
+            else if (e.y >= 700 && e.y < 810) return e.x < SCR_W / 2 ? -1 : pct;
+            else continue;
+        } else continue;
+        p = p < 0 ? 0 : p > 100 ? 100 : p;
+        if (p == pct) continue;
+        pct = p;
+        partial_prepare(0, HDR_H, SCR_W, GO_BAR_Y + 80 - HDR_H);
+        draw_goto(pct);
+        partial_show();
+    }
+    return -1;
+}
+
+/* ---- bookmark list: tap a row to go there, the X to delete it. Returns an offset, or -1. ---- */
+#define BL_Y0  120
+#define BL_IH  100
+#define BL_PER 10
+static void draw_bmks(const long *b, int n, int page)
+{
+    draw_header("Bookmarks");
+    if (!n) {
+        font_text_c(&font_body, SCR_W / 2, 400, "No bookmarks in this book yet.", 3);
+        font_text_c(&font_small, SCR_W / 2, 460, "\"Add bookmark here\" in the reader menu adds one.", 2);
+    }
+    for (int i = page * BL_PER; i < n && i < (page + 1) * BL_PER; i++) {
+        const int y = BL_Y0 + (i % BL_PER) * BL_IH;
+        char t[24], sn[80];
+        snprintf(t, sizeof(t), "%d%%", rd_pct(b[i]));
+        rd_snippet(b[i], sn, sizeof(sn));
+        font_text(&font_title, 34, y + 62, t, 3, 0);
+        font_text(&font_small, 150, y + 58, sn, 3, SCR_W - 150 - 110);
+        fb_frame(SCR_W - 96, y + 18, 66, 66, 2, L_BLACK);
+        font_text_c(&font_body, SCR_W - 63, y + 63, "X", 3);
+        fb_rect(30, y + BL_IH - 2, SCR_W - 60, 1, L_LIGHT);
+    }
+    char f[64];
+    if (n > BL_PER) snprintf(f, sizeof(f), "Page %d of %d    POWER: back", page + 1, (n + BL_PER - 1) / BL_PER);
+    else strlcpy(f, "Tap one to go there, X to delete    POWER: back", sizeof(f));
+    draw_footer(f);
+}
+static long rd_bookmarks(const char *name)
+{
+    long b[BMK_MAX];
+    int n = bmk_list(name, b, BMK_MAX), page = 0;
+    draw_bmks(b, n, page);
+    show_full();
+    while (s_fatal == ESP_OK) {
+        const event_t e = wait_event(-1);
+        if (e.type == EV_HOME || e.type == EV_SELECT) return -1;
+        const int np = n ? (n + BL_PER - 1) / BL_PER : 1;
+        if (e.type == EV_NEXT || e.type == EV_SWIPE_L || e.type == EV_DOWN) { if (np > 1) { page = (page + 1) % np; draw_bmks(b, n, page); show_full(); } continue; }
+        if (e.type == EV_PREV || e.type == EV_SWIPE_R || e.type == EV_UP) { if (np > 1) { page = (page + np - 1) % np; draw_bmks(b, n, page); show_full(); } continue; }
+        if (e.type != EV_TAP || e.y < BL_Y0) continue;
+        const int i = page * BL_PER + (e.y - BL_Y0) / BL_IH;
+        if ((e.y - BL_Y0) / BL_IH >= BL_PER || i >= n) continue;
+        if (e.x < SCR_W - 120) return b[i];
+        bmk_edit(name, b[i], false);
+        n = bmk_list(name, b, BMK_MAX);
+        if (page * BL_PER >= n && page > 0) page--;
+        if (pu_begin_all(0, 0, SCR_W, SCR_H)) { draw_bmks(b, n, page); show_partial_now(); }
+        else { draw_bmks(b, n, page); show_full(); }
+    }
+    return -1;
+}
+
+/* ---- reader menu ---- */
+enum { RM_BACK, RM_SIZE, RM_MARGINS, RM_GOTO, RM_BMK_ADD, RM_BMKS, RM_LIGHT, RM_LIBRARY, RM_N };
+#define RM_Y0 120
+#define RM_IH 104
+static void draw_rmenu(const char *name, long off, int sel, const char *note)
+{
+    char t[BOOK_NAME_MAX];
+    strlcpy(t, name, sizeof(t));
+    t[strlen(t) - 4] = 0;
+    draw_header(t);
+    long b[BMK_MAX];
+    const int nb = bmk_list(name, b, BMK_MAX);
+    bool here = false;
+    for (int i = 0; i < nb; i++) if (b[i] == off) here = true;
+    const char *z = cfg_get("read_size", "m"), *m = cfg_get("read_margins", "normal");
+    char v[RM_N][64];
+    snprintf(v[RM_BACK], 64, "Back to the book (%d%%)", rd_pct(off));
+    snprintf(v[RM_SIZE], 64, "Text size: %s", !strcmp(z, "s") ? "Small" : !strcmp(z, "l") ? "Large" : !strcmp(z, "xl") ? "Extra large" : "Medium");
+    snprintf(v[RM_MARGINS], 64, "Margins: %s", !strcmp(m, "narrow") ? "Narrow" : !strcmp(m, "wide") ? "Wide" : "Normal");
+    snprintf(v[RM_GOTO], 64, "Go to...");
+    snprintf(v[RM_BMK_ADD], 64, here ? "Remove the bookmark on this page" : "Add bookmark here");
+    snprintf(v[RM_BMKS], 64, "Bookmarks (%d)", nb);
+    if (s_fl_bright > 0) snprintf(v[RM_LIGHT], 64, "Front light: %d%%", s_fl_bright); else snprintf(v[RM_LIGHT], 64, "Front light: off");
+    snprintf(v[RM_LIBRARY], 64, "Close the book");
+    for (int i = 0; i < RM_N; i++) {
+        const int y = RM_Y0 + i * RM_IH;
+        if (i == sel) { fb_rect(22, y + 6, SCR_W - 44, RM_IH - 12, L_LIGHT); fb_frame(22, y + 6, SCR_W - 44, RM_IH - 12, 3, L_BLACK); }
+        font_text(&font_title, 50, y + 68, v[i], 3, SCR_W - 100);
+    }
+    if (note) font_text_c(&font_body, SCR_W / 2, RM_Y0 + RM_N * RM_IH + 60, note, 3);
+    draw_footer("VOL+ / VOL-: move    POWER or tap: choose    HOME: close");
+}
+/* Returns the new offset (or the same one), or -1 to close the book. */
+static long rd_menu(const char *name, long off)
+{
+    int sel = 0;
+    const char *note = NULL;
+    bool full = true;
+    for (;;) {
+        if (full) { draw_rmenu(name, off, sel, note); show_full(); full = false; }
+        const event_t e = wait_event(-1);
+        if (s_fatal != ESP_OK) return -1;
+        int act = -1, to = sel;
+        if (e.type == EV_HOME) return -1;
+        if (e.type == EV_UP || e.type == EV_PREV) to = (sel + RM_N - 1) % RM_N;
+        else if (e.type == EV_DOWN || e.type == EV_NEXT) to = (sel + 1) % RM_N;
+        else if (e.type == EV_SELECT) act = sel;
+        else if (e.type == EV_TAP && e.y >= RM_Y0 && (e.y - RM_Y0) / RM_IH < RM_N) act = (e.y - RM_Y0) / RM_IH;
+        if (act < 0) {
+            if (to == sel) continue;
+            sel = to;
+            partial_prepare(0, RM_Y0, SCR_W, RM_N * RM_IH);
+            draw_rmenu(name, off, sel, note);
+            partial_show();
+            continue;
+        }
+        sel = act;
+        note = NULL;
+        switch (act) {
+        case RM_BACK: return off;
+        case RM_LIBRARY: return -1;
+        case RM_SIZE: case RM_MARGINS: {
+            static const char *const zs[] = { "s", "m", "l", "xl" }, *const ms[] = { "narrow", "normal", "wide" };
+            const char *const *list = act == RM_SIZE ? zs : ms;
+            const int n = act == RM_SIZE ? 4 : 3;
+            const char *key = act == RM_SIZE ? "read_size" : "read_margins", *cur = cfg_get(key, act == RM_SIZE ? "m" : "normal");
+            int k = 0;
+            for (int i = 0; i < n; i++) if (!strcmp(cur, list[i])) k = i;
+            cfg_set(key, list[(k + 1) % n]);
+            cfg_save();
+            rd_style();
+            s_nhist = 0;                                    /* the old page starts no longer apply */
+            break;
+        }
+        case RM_GOTO: {
+            const int p = rd_goto(rd_pct(off));
+            if (p >= 0) { s_nhist = 0; return p >= 100 ? rd_prev(s_bsize) : rd_align((long)((int64_t)s_bsize * p / 100)); }
+            full = true;
+            continue;
+        }
+        case RM_BMK_ADD: {
+            long b[BMK_MAX];
+            const int nb = bmk_list(name, b, BMK_MAX);
+            bool here = false;
+            for (int i = 0; i < nb; i++) if (b[i] == off) here = true;
+            if (!here && nb >= BMK_MAX) note = "Bookmark list is full (40)";
+            else { bmk_edit(name, off, !here); note = here ? "Bookmark removed" : "Bookmark added"; }
+            break;
+        }
+        case RM_BMKS: {
+            const long to_off = rd_bookmarks(name);
+            if (to_off >= 0) { s_nhist = 0; return to_off; }
+            full = true;
+            continue;
+        }
+        case RM_LIGHT: app_light(); full = true; continue;
+        }
+        partial_prepare(0, RM_Y0, SCR_W, SCR_H - 60 - RM_Y0);
+        draw_rmenu(name, off, sel, note);
+        partial_show();
+    }
+}
+
 static void app_read(const char *name)
 {
     char path[sizeof(BOOKS_DIR) + BOOK_NAME_MAX + 2];
@@ -246,6 +554,8 @@ static void app_read(const char *name)
     s_bsize = ftell(s_bf);
     s_rbuf = malloc(RD_BUF);
     if (!s_rbuf) { fclose(s_bf); return; }
+    rd_style();
+    s_nbm = bmk_list(name, s_bm, 40);
     long off = progress_get(name), next;
     if (off < 0 || off >= s_bsize) off = 0;
     s_nhist = 0;
@@ -260,11 +570,23 @@ static void app_read(const char *name)
         switch (e.type) {
         case EV_DOWN: case EV_NEXT: case EV_SWIPE_L: dir = 1; break;
         case EV_UP: case EV_PREV: case EV_SWIPE_R: dir = -1; break;
-        case EV_TAP: dir = e.x < SCR_W / 3 ? -1 : 1; break;
-        case EV_SELECT: case EV_HOME: goto out;
+        case EV_TAP: dir = e.y < RD_MENU_Y ? 2 : e.x < SCR_W / 3 ? -1 : 1; break;
+        case EV_SELECT: dir = 2; break;
+        case EV_HOME: goto out;
         default: break;
         }
         if (!dir) continue;
+        if (dir == 2) {                                    /* the menu */
+            const long to = rd_menu(name, off);
+            if (to < 0) goto out;
+            if (to != off) progress_set(name, to);
+            off = to;
+            s_nbm = bmk_list(name, s_bm, 40);
+            rd_draw(name, off, &next);
+            show_full();
+            turns = 0;
+            continue;
+        }
         long to;
         if (dir > 0) {
             if (next >= s_bsize) continue;                 /* last page */

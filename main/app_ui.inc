@@ -83,6 +83,7 @@ static void draw_footer(const char *s)
 }
 
 #include "net.inc"
+#include "light.inc"
 #include "reader.inc"
 #include "clock.inc"
 #include "dash.inc"
@@ -93,8 +94,8 @@ static void draw_footer(const char *s)
 static const struct { const char *title, *sub; } s_home[] = {
     { "Books", "Read .txt books from the SD card" },
     { "Clock", "Time and calendar; sleeps between minutes" },
-    { "Dashboard", "Weather and calendar over Wi-Fi" },
-    { "Settings", "Time zone, clock, weather, sleep" },
+    { "Dashboard", "Weather and 7-day forecast over Wi-Fi" },
+    { "Settings", "Front light, reader, time, weather, sleep" },
     { "USB file transfer", "The SD card as a drive on your computer" },
     { "Update from SD card", "Installs update.bin from the card" },
     { "About", "Battery, memory, storage" },
@@ -374,6 +375,7 @@ static void power_off_device(void)
     font_text_c(&font_body, SCR_W / 2, 600, "Hold POWER to turn it on", 2);
     show_full();
     if (s_fatal != ESP_OK) return;
+    fl_output(0);
     sdlog("power off");
     const esp_partition_t *me = esp_ota_get_running_partition();
     if (me) ESP_LOGW(TAG, "power off: next boot -> %s: %s", me->label, esp_err_to_name(esp_ota_set_boot_partition(me)));
@@ -472,6 +474,7 @@ void app_main(void)
             partial_show();
             continue;
         }
+        if (e.type == EV_TAP && e.y < HOME_Y0) { fl_toggle(); continue; }      /* title bar: front light on/off */
         if (e.type == EV_SELECT) open = sel;
         else if (e.type == EV_TAP && e.y >= HOME_Y0 && (e.y - HOME_Y0) / HOME_IH < HOME_N) open = (e.y - HOME_Y0) / HOME_IH;
         if (open < 0) continue;
@@ -508,6 +511,7 @@ void app_main(void)
         }
         for (int i = 0; i < 15; i++) { hw_wdt_feed(); vTaskDelay(pdMS_TO_TICKS(100)); }
     }
+    fl_output(0);
     sd_unmount();
     ESP_LOGW(TAG, "restarting into the stock firmware");
     vTaskDelay(pdMS_TO_TICKS(300));

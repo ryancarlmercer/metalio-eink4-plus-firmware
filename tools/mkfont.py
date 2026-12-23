@@ -19,6 +19,7 @@ CLOCK = [ord(c) for c in "0123456789: "]
 FONTS = [  # (C name, file, pixel size, code points)
     ("font_small", LATO, 24, TEXT),
     ("font_body", LATO, 31, TEXT),
+    ("font_read_l", LATO, 38, TEXT),
     ("font_title", LATO, 46, TEXT),
     ("font_clock", LATO, 210, CLOCK),
 ]

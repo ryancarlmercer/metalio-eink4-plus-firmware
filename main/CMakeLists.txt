@@ -39,7 +39,7 @@ idf_component_register(SRCS ${app_src}
                                 app_update esp_partition esp_timer esp_hal_gpio esp_hw_support spi_flash esp_hal_wdt
                                 fatfs sdmmc esp_driver_sdmmc bootloader_support
                                 nvs_flash esp_wifi esp_netif esp_event esp_http_client mbedtls esp-tls lwip
-                                esp_driver_usb_serial_jtag)
+                                esp_driver_usb_serial_jtag esp_driver_ledc)
 if(EPD_WEDGE)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE POWERED_WEDGE=1)
 endif()

@@ -8,5 +8,6 @@ typedef struct { uint16_t size, ascent, descent, count; const font_glyph_t *glyp
 
 extern const font_t font_small;
 extern const font_t font_body;
+extern const font_t font_read_l;
 extern const font_t font_title;
 extern const font_t font_clock;

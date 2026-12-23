@@ -415,6 +415,51 @@ static wake_t board_sleep(int64_t max_us)
     return w;
 }
 
+/* ---------------- front light ----------------
+ * As stock (boards/common/display/frontlight.cc, config.h): two LED strings behind the panel's light guide,
+ * cool on GPIO6 and warm on GPIO7, each switched by a YX6016N driver whose EN pin takes PWM. LEDC at 20 kHz,
+ * 10-bit; stock caps each channel at 10 % duty (BOARD_FRONTLIGHT_MAX_OUTPUT_PERCENT), and so does this.
+ * Warmth mixes the two as stock does: 0 = all cool, 50 = both full, 100 = all warm.
+ * The light is turned off while the device sleeps until input, and comes back on wake. */
+#include "driver/ledc.h"
+#define PIN_FL_COOL   6
+#define PIN_FL_WARM   7
+#define FL_MAX_PCT    10
+#define FL_DUTY_MAX   1023
+static bool s_fl_ok;
+static int s_fl_bright, s_fl_warm = 50;                     /* 0..100 each; bright 0 = off */
+static void fl_output(int bright)
+{
+    if (!s_fl_ok) return;
+    const uint32_t duty = (uint32_t)FL_DUTY_MAX * bright * FL_MAX_PCT / 10000;
+    const uint32_t cool_mix = 2 * (100 - s_fl_warm) > 100 ? 100 : 2 * (100 - s_fl_warm);
+    const uint32_t warm_mix = 2 * s_fl_warm > 100 ? 100 : 2 * s_fl_warm;
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty * cool_mix / 100);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+    ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1, duty * warm_mix / 100);
+    ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_1);
+}
+static void fl_init(void)
+{
+    const ledc_timer_config_t t = { .speed_mode = LEDC_LOW_SPEED_MODE, .duty_resolution = LEDC_TIMER_10_BIT,
+                                    .timer_num = LEDC_TIMER_0, .freq_hz = 20000, .clk_cfg = LEDC_AUTO_CLK };
+    esp_err_t err = ledc_timer_config(&t);
+    ledc_channel_config_t ch = { .gpio_num = PIN_FL_COOL, .speed_mode = LEDC_LOW_SPEED_MODE, .channel = LEDC_CHANNEL_0,
+                                 .intr_type = LEDC_INTR_DISABLE, .timer_sel = LEDC_TIMER_0, .duty = 0, .hpoint = 0 };
+    if (err == ESP_OK) err = ledc_channel_config(&ch);
+    ch.gpio_num = PIN_FL_WARM; ch.channel = LEDC_CHANNEL_1;
+    if (err == ESP_OK) err = ledc_channel_config(&ch);
+    s_fl_ok = err == ESP_OK;
+    if (!s_fl_ok) ESP_LOGE(TAG, "front light: LEDC setup failed: %s", esp_err_to_name(err));
+}
+/* bright and warmth from config.txt (light, light_warmth) */
+static void fl_set(int bright, int warm)
+{
+    s_fl_bright = bright < 0 ? 0 : bright > 100 ? 100 : bright;
+    s_fl_warm = warm < 0 ? 0 : warm > 100 ? 100 : warm;
+    fl_output(s_fl_bright);
+}
+
 /* ---------------- input events ---------------- */
 typedef enum { EV_NONE, EV_UP, EV_DOWN, EV_SELECT, EV_TAP, EV_SWIPE_L, EV_SWIPE_R, EV_HOME, EV_PREV, EV_NEXT, EV_TIMER } ev_type_t;
 typedef struct { ev_type_t type; int x, y; } event_t;
@@ -487,11 +532,17 @@ static event_t wait_event(int timeout_ms)
             vTaskDelay(pdMS_TO_TICKS(15));
             continue;
         }
+        if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000 && s_fl_bright > 0 && deadline != INT64_MAX) {
+            vTaskDelay(pdMS_TO_TICKS(15));                 /* light on and a timed wait (the clock): stay awake, keep it lit */
+            continue;
+        }
         if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000) {
             const int64_t left = deadline == INT64_MAX ? 0 : deadline - now;
+            fl_output(0);                                  /* dark while asleep; back on below */
             /* the sleep screen only for sleeping until input: not for the clock's or dashboard's timed sleeps */
             const bool screen = left == 0 && s_sleep_screen_on && s_sleep_screen && s_sleep_screen(true);
             const wake_t w = board_sleep(left);
+            fl_output(s_fl_bright);
             if (screen) {
                 if (w == WAKE_NONE) { ESP_LOGE(TAG, "light sleep failed: staying awake"); s_sleep_after_s = 0; }
                 s_sleep_screen(false);
@@ -534,5 +585,7 @@ static void board_init(void)
     time_zone_setup();
     s_sleep_after_s = cfg_int("sleep_after", 60);
     s_sleep_screen_on = cfg_int("sleep_screen", 1) != 0;
+    fl_init();
+    fl_set(cfg_int("light", 0), cfg_int("light_warmth", 50));
     s_last_input_us = esp_timer_get_time();
 }

@@ -28,6 +28,10 @@ static const char *const s_onoff_vals[] = { "1", "0" };
 static const char *const s_full_names[] = { "Every 4 pages", "Every 6 pages", "Every 8 pages", "Every 10 pages",
                                             "Every 15 pages", "Every 20 pages" };
 static const char *const s_full_vals[] = { "4", "6", "8", "10", "15", "20" };
+static const char *const s_rsize_names[] = { "Small", "Medium", "Large", "Extra large" };
+static const char *const s_rsize_vals[] = { "s", "m", "l", "xl" };
+static const char *const s_rmarg_names[] = { "Narrow", "Normal", "Wide" };
+static const char *const s_rmarg_vals[] = { "narrow", "normal", "wide" };
 static const char *const s_refr_names[] = { "Every 15 minutes", "Every 30 minutes", "Every hour", "Every 2 hours" };
 static const char *const s_refr_vals[] = { "15", "30", "60", "120" };
 
@@ -35,6 +39,7 @@ static const char *const s_refr_vals[] = { "15", "30", "60", "120" };
 #define TITLE_DEFAULT "Custom firmware"
 static const opt_t s_opts[] = {
     { "title", "Home screen title", NULL, 0, NULL, NULL },  /* opens the keyboard */
+    { "light", "Front light", NULL, 0, NULL, NULL },        /* opens the light screen */
     OPT("tz", "Time zone", "", s_tz),
     OPT("clock24", "Clock", "1", s_c24),
     OPT("week_start", "Calendar week starts on", "1", s_wk),
@@ -42,6 +47,8 @@ static const opt_t s_opts[] = {
     { "lat", "Weather location", NULL, 0, NULL, NULL },     /* opens the number pad */
     OPT("sleep_after", "Sleep", "60", s_sleep),
     OPT("sleep_screen", "\"Sleeping\" screen", "1", s_onoff),
+    OPT("read_size", "Reader: text size", "m", s_rsize),
+    OPT("read_margins", "Reader: margins", "normal", s_rmarg),
     OPT("full_every", "Reader: full refresh", "8", s_full),
     OPT("refresh", "Dashboard: refresh", "30", s_refr),
 };
@@ -49,6 +56,7 @@ static const opt_t s_opts[] = {
 #define SET_N   (OPT_N + 1)                                 /* + "Done" */
 #define SET_Y0  110
 #define SET_IH  88
+#define SET_PER 11                                          /* rows per page */
 
 static int opt_index(const opt_t *o)
 {
@@ -60,6 +68,10 @@ static void opt_value_text(int i, char *b, size_t n)
 {
     const opt_t *o = &s_opts[i];
     if (!o->n && !strcmp(o->key, "title")) { strlcpy(b, cfg_get("title", TITLE_DEFAULT), n); return; }
+    if (!o->n && !strcmp(o->key, "light")) {
+        if (s_fl_bright > 0) snprintf(b, n, "On, %d%%, warmth %d%%", s_fl_bright, s_fl_warm); else strlcpy(b, "Off", n);
+        return;
+    }
     if (!o->n) {
         const char *la = cfg_get("lat", NULL), *lo = cfg_get("lon", NULL);
         if (la && *la && lo && *lo) snprintf(b, n, "%s, %s", la, lo); else strlcpy(b, "Not set", n);
@@ -71,7 +83,7 @@ static void opt_value_text(int i, char *b, size_t n)
 }
 static void set_item(int i, bool sel)
 {
-    const int y = SET_Y0 + i * SET_IH;
+    const int y = SET_Y0 + i % SET_PER * SET_IH;
     if (sel) { fb_rect(22, y + 6, SCR_W - 44, SET_IH - 12, L_LIGHT); fb_frame(22, y + 6, SCR_W - 44, SET_IH - 12, 3, L_BLACK); }
     if (i == OPT_N) { font_text_c(&font_title, SCR_W / 2, y + 62, "Done", 3); return; }
     char v[64];
@@ -82,8 +94,11 @@ static void set_item(int i, bool sel)
 static void draw_settings(int sel)
 {
     draw_header("Settings");
-    for (int i = 0; i < SET_N; i++) set_item(i, i == sel);
-    draw_footer("VOL+ / VOL-: move    POWER or tap: change");
+    const int pg = sel / SET_PER, npg = (SET_N + SET_PER - 1) / SET_PER;
+    for (int i = pg * SET_PER; i < SET_N && i < (pg + 1) * SET_PER; i++) set_item(i, i == sel);
+    char f[80];
+    snprintf(f, sizeof(f), "Page %d of %d    VOL+ / VOL-: move    POWER or tap: change", pg + 1, npg);
+    draw_footer(f);
 }
 
 /* ---- number pad for the weather location ---- */
@@ -247,12 +262,19 @@ static void app_settings(void)
         const event_t e = wait_event(-1);
         int act = -1, to = sel;
         if (e.type == EV_HOME) break;
-        if (e.type == EV_UP || e.type == EV_PREV) to = (sel + SET_N - 1) % SET_N;
-        else if (e.type == EV_DOWN || e.type == EV_NEXT) to = (sel + 1) % SET_N;
+        const int pg = sel / SET_PER, npg = (SET_N + SET_PER - 1) / SET_PER;
+        if (e.type == EV_UP) to = (sel + SET_N - 1) % SET_N;
+        else if (e.type == EV_DOWN) to = (sel + 1) % SET_N;
+        else if (e.type == EV_NEXT || e.type == EV_SWIPE_L) to = (pg + 1) % npg * SET_PER;
+        else if (e.type == EV_PREV || e.type == EV_SWIPE_R) to = (pg + npg - 1) % npg * SET_PER;
         else if (e.type == EV_SELECT) act = sel;
-        else if (e.type == EV_TAP && e.y >= SET_Y0 && (e.y - SET_Y0) / SET_IH < SET_N) act = (e.y - SET_Y0) / SET_IH;
+        else if (e.type == EV_TAP && e.y >= SET_Y0) {
+            const int k = (e.y - SET_Y0) / SET_IH, i = pg * SET_PER + k;
+            if (k < SET_PER && i < SET_N) act = i;
+        }
+        if (to != sel && to / SET_PER != pg) { sel = to; redraw = true; continue; }
         if (to != sel) {
-            const int a = to < sel ? to : sel, b = to < sel ? sel : to;
+            const int a = (to < sel ? to : sel) % SET_PER, b = (to < sel ? sel : to) % SET_PER;
             partial_prepare(22, SET_Y0 + a * SET_IH, SCR_W - 44, (b - a + 1) * SET_IH);
             sel = to;
             draw_settings(sel);
@@ -271,6 +293,11 @@ static void app_settings(void)
             redraw = true;
             continue;
         }
+        if (!o->n && !strcmp(o->key, "light")) {                          /* front light: its own screen, saves itself */
+            app_light();
+            redraw = true;
+            continue;
+        }
         if (!o->n) {                                                      /* location: the number pad */
             edit_location();
             changed = true;
@@ -281,9 +308,8 @@ static void app_settings(void)
         cfg_set(o->key, o->vals[(k + 1) % o->n]);
         changed = true;
         if (!strcmp(o->key, "tz") || !strcmp(o->key, "clock24")) settings_apply();   /* the header clock changes too */
-        const int a = old < act ? old : act, b = old < act ? act : old;
-        partial_prepare(0, 0, SCR_W, SET_Y0 + (b + 1) * SET_IH);
-        (void)a;
+        (void)old;
+        partial_prepare(0, 0, SCR_W, SET_Y0 + (act % SET_PER + 1) * SET_IH);
         draw_settings(sel);
         partial_show();
     }
