@@ -188,6 +188,20 @@ static void sd_unmount(void)
     s_card = NULL;
 }
 
+/* A small event log on the card (custom/log.txt), for what happens while USB is down: the chip's
+ * USB port stops answering once it has been in light sleep, so the serial log ends there. */
+#include <stdarg.h>
+static void sdlog(const char *fmt, ...)
+{
+    if (!s_card) return;
+    FILE *f = fopen(CUSTOM_DIR "/log.txt", "a");
+    if (!f) return;
+    fprintf(f, "[%8lld ms] ", esp_timer_get_time() / 1000);
+    va_list ap; va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap);
+    fputc('\n', f);
+    fclose(f);
+}
+
 /* config.txt: "key = value" lines, '#' starts a comment */
 #define CFG_MAX 16
 static struct { char key[16]; char val[200]; } s_cfg[CFG_MAX];
@@ -296,10 +310,16 @@ static wake_t board_sleep(int64_t max_us)
     const bool touch_stuck = touch_low && t_now - s_touch_low_since > 2000000;
     if ((tca_low && !tca_stuck) || (touch_low && !touch_stuck)) { vTaskDelay(pdMS_TO_TICKS(20)); return WAKE_INPUT; }
     if (tca_stuck || touch_stuck) {
-        uint8_t g = 0xff;
+        uint8_t g = 0xff, p0 = 0xff, p1 = 0xff, p0b = 0xff, p1b = 0xff;
         if (s_touch_ok) reg_read(s_touch, 0xA4, &g);
-        ESP_LOGW(TAG, "sleep: %s%s INT stuck low, not used as a wake source this time (touch G_MODE 0x%02x)",
-                 tca_stuck ? "button" : "", touch_stuck ? (tca_stuck ? " and touch" : "touch") : "", g);
+        reg_read(s_tca, 0x00, &p0); reg_read(s_tca, 0x01, &p1);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        reg_read(s_tca, 0x00, &p0b); reg_read(s_tca, 0x01, &p1b);
+        const int lvl = gpio_get_level(PIN_TCA_INT);
+        ESP_LOGW(TAG, "sleep: %s%s INT stuck low, not used as a wake source this time (TCA in %02x %02x then %02x %02x, INT now %d; touch G_MODE 0x%02x)",
+                 tca_stuck ? "button" : "", touch_stuck ? (tca_stuck ? " and touch" : "touch") : "", p0, p1, p0b, p1b, lvl, g);
+        sdlog("%s%s INT stuck low: TCA in %02x %02x then %02x %02x, INT now %d, touch G_MODE %02x",
+              tca_stuck ? "button" : "", touch_stuck ? (tca_stuck ? " and touch" : "touch") : "", p0, p1, p0b, p1b, lvl, g);
     }
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     if (!tca_stuck) gpio_wakeup_enable(PIN_TCA_INT, GPIO_INTR_LOW_LEVEL);
@@ -307,6 +327,7 @@ static wake_t board_sleep(int64_t max_us)
     esp_sleep_enable_gpio_wakeup();
     if (max_us > 0) esp_sleep_enable_timer_wakeup(max_us);
     ESP_LOGI(TAG, "sleep (%lld s max)", max_us / 1000000);
+    sdlog("sleep (%lld s max), wake on%s%s%s", max_us / 1000000, tca_stuck ? "" : " buttons", s_touch_ok && !touch_stuck ? " touch" : "", max_us > 0 ? " timer" : "");
     fflush(stdout);
     hw_wdt_stop();
     const int64_t t0 = esp_timer_get_time();
@@ -318,6 +339,9 @@ static wake_t board_sleep(int64_t max_us)
     const wake_t w = err != ESP_OK ? WAKE_NONE : (causes & BIT(ESP_SLEEP_WAKEUP_TIMER)) && !(causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) ? WAKE_TIMER : WAKE_INPUT;
     ESP_LOGI(TAG, "woke after %lld ms: %s (causes 0x%lx)", (esp_timer_get_time() - t0) / 1000,
              err != ESP_OK ? esp_err_to_name(err) : w == WAKE_TIMER ? "timer" : "input", (unsigned long)causes);
+    sdlog("woke after %lld ms: %s (causes 0x%lx, buttons INT %d, touch INT %d)", (esp_timer_get_time() - t0) / 1000,
+          err != ESP_OK ? esp_err_to_name(err) : w == WAKE_TIMER ? "timer" : "input", (unsigned long)causes,
+          gpio_get_level(PIN_TCA_INT), gpio_get_level(PIN_TOUCH_INT));
     return w;
 }
 
@@ -365,7 +389,7 @@ static event_t wait_event(int timeout_ms)
             e.type = b == BTN_UP ? EV_UP : b == BTN_DOWN ? EV_DOWN : b == BTN_SELECT ? EV_SELECT : EV_NONE;
         }
         const int64_t now = esp_timer_get_time();
-        if (e.type != EV_NONE) { s_last_input_us = now; return e; }
+        if (e.type != EV_NONE) { s_last_input_us = now; sdlog("input %d (%d,%d)", e.type, e.x, e.y); return e; }
         if (now >= deadline) return (event_t){ EV_TIMER, 0, 0 };
         if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000) {
             const int64_t left = deadline == INT64_MAX ? 0 : deadline - now;
@@ -393,6 +417,7 @@ static void board_init(void)
              s_btn_idle, cfg1, s_touch_ok ? "ok" : "MISSING", s_gauge_ok ? "ok" : "MISSING", bt.soc, bt.mv, bt.ma, s_rtc_ok ? "ok" : "MISSING");
     s_time_valid = rtc_load_system_time();
     cfg_load();
+    sdlog("---- boot: custom firmware, reset reason %d", (int)esp_reset_reason());
     time_zone_setup();
     s_sleep_after_s = cfg_int("sleep_after", 60);
     s_last_input_us = esp_timer_get_time();
