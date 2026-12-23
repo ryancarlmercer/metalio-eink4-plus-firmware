@@ -28,6 +28,12 @@ In rough order of how long each took to find. Details are in the other docs.
     (`boards/metalio-e-ink4-plus/config.h`) said so in a comment. Read the board config for every pin you use.
 12. **USB is dead after light sleep.** The COM port stays listed but every open fails. Logs stop at the first
     sleep, and flashing needs a restart into stock first. Log to the SD card for anything after a sleep.
+    "Don't sleep while USB is connected" didn't hold: Windows suspends a COM port no program has open, and
+    the charger can't tell a computer from a wall plug. The fix was to flip the GPIO36 USB switch after each
+    wake, so the port reconnects.
+15. Opening the COM port with .NET `SerialPort` (DTR and RTS off) still reset the chip. To watch a running device without
+    restarting it, use pyserial and set `dtr = False` and `rts = False` *before* `open()` (as `listen.py` does
+    before its deliberate reset pulse).
 13. **Waking is not the same as reading the input.** Going straight back to sleep when the first poll after a
     wake finds nothing made waking take 2–6 s (10–15 wake/sleep cycles). Stay awake a few seconds after a wake.
 14. A C string like `"\xE2\x80\x9CBut"` is wrong: the hex escape swallows the following hex digits (`B`).

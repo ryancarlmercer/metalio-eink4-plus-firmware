@@ -8,6 +8,7 @@
 | Clock | large clock, date and a month calendar |
 | Dashboard | Wi-Fi: current weather and a 7-day forecast |
 | Settings | change the settings below on the device; saved to `config.txt` |
+| Front light | in Settings (and the reader menu): brightness and warmth. Tapping the title bar of the home screen turns the light on or off |
 | USB file transfer | the SD card appears as a drive on your computer (copy books, `update.bin`, edit `config.txt`). Eject it on the computer, then press POWER |
 | Update from SD card | installs `update.bin` from the top folder of the card (see below) |
 | About | firmware, battery, time and time zone, SD card, memory. VOL+ there opens the display test (grey levels, fonts) |
@@ -37,6 +38,16 @@ writes a short `Welcome.txt` that explains the controls.
   with a short black flash to clear e-ink ghosting.
 
 Free books: Project Gutenberg's "Plain Text UTF-8" downloads.
+
+**Reader menu.** POWER, or a tap on the top strip of the page, opens a menu:
+
+- Text size (small, medium, large, extra large) and margins (narrow, normal, wide). The page re-flows and
+  keeps your place.
+- Go to: a bar with the position in percent, and −10 / −1 / +1 / +10 buttons.
+- Add or remove a bookmark on the current page (a ribbon marks it at the top corner), and Bookmarks: a list
+  with the start of each page; tap one to jump there, or its X to delete it. Bookmarks are kept in
+  `custom/bookmarks.txt`.
+- Front light, and Close the book. The HOME key below the screen also closes the book.
 
 ## Clock
 
@@ -82,8 +93,11 @@ screen is saved to the card and a "Sleeping" screen is shown. Any button or a to
 screen comes back about a second later. The press or touch that woke it is ignored. The Clock and the
 Dashboard wake on their own timers and keep their own screens.
 
-While asleep, the USB serial port stops working, so the device doesn't sleep while it's connected to a
-computer (USB data, not just a charger). On a charger or battery it sleeps as usual.
+The USB serial port stops working during light sleep. After any sleep longer than 2 s the firmware reconnects
+it (GPIO36 switch low for 300 ms, then high, and a USB PHY reset), so the computer sees the COM port drop and
+come back and flashing works again without a restart. The device also stays awake while a program holds the
+COM port open; Windows suspends a port nobody has open, so plugged in alone is not enough to keep it awake.
+The front light is switched off during sleep, and a timed wait with the light on stays awake instead.
 
 ## Settings
 
@@ -105,8 +119,12 @@ be set on the device.
 | `full_every` | 8 | reader page turns between full refreshes |
 | `sleep_after` | 60 | seconds without input before sleeping; 0 = never |
 | `sleep_screen` | 1 | show the "Sleeping" screen (1) or leave the last screen up (0) |
+| `light` | 0 | front light brightness, 0–100 (0 = off) |
+| `light_warmth` | 50 | 0 = all cool LEDs, 100 = all warm, 50 = both fully |
+| `read_size` | m | reader text size: `s`, `m`, `l`, `xl` |
+| `read_margins` | normal | reader margins: `narrow`, `normal`, `wide` |
 | `title` | Custom firmware | the title at the top of the home screen (Settings has a keyboard for it) |
 
-Other files the firmware keeps in `custom/`: `progress.txt` (reading positions), `screen.bin` (the screen
+Other files the firmware keeps in `custom/`: `progress.txt` (reading positions), `bookmarks.txt` (byte offset and book name per line), `screen.bin` (the screen
 saved during sleep) and `log.txt` (a short log of start-ups, sleeps, wakes and inputs, for debugging what
 happens while USB is down).

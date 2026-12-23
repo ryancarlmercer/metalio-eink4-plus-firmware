@@ -156,6 +156,24 @@ high-speed USB OTG controller with its internal UTMI PHY, which stock (and this 
 runs as a TinyUSB mass-storage device. To switch back, disable the USJ pad, set GPIO36 high, wait ~250 ms,
 reset the USJ PHY defaults and enable the pad, so the computer sees a clean reconnect.
 
+The same switch revives the COM port after light sleep, which otherwise leaves it listed but dead until a
+restart: disable the pad, GPIO36 low for 300 ms, high, wait 250 ms, PHY defaults, pad on. Resetting the pad
+alone did not work; flipping the switch did (Windows sees the port go and come back).
+
+## Charger (CX25601N, 0x6B)
+
+Stock sets it up at boot (VREG 4400 mV, input and charge current 960 mA). REG 0x1E bits 4:3 give the charge
+state. The VBUS type in bits 2:0 always reads 0, because stock turns off the charger's D+/D− detection
+(`set_dis_dpdm(true)`), so it can't tell a computer from a wall charger.
+
+## Front light
+
+Two LED strings driven by YX6016N regulators whose EN pins take PWM: cool on GPIO6, warm on GPIO7 (stock
+`frontlight.cc`). LEDC low-speed timer 0, 10 bit, 20 kHz; channel 0 cool, channel 1 warm. Stock caps the duty
+at 10 % (`BOARD_FRONTLIGHT_MAX_OUTPUT_PERCENT`): duty = 1023 × brightness % × 10 / 10000. Warmth w (0–100)
+mixes the two: cool × min(100, 2(100 − w)) %, warm × min(100, 2w) %. Confirmed on the device. This firmware
+sets up LEDC only when the light is first turned on.
+
 ## Power off
 
 Stock switches the device off by pulsing TCA9555 **P13** (port 1 bit 3, an output, low when idle) high and low

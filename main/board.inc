@@ -103,11 +103,6 @@ static int touch_read(int *x, int *y)
 {
     uint8_t b[5];
     if (!s_touch_ok || reg_read_n(s_touch, 0x02, b, 5) != ESP_OK) return TOUCH_NONE;
-    static uint8_t last[5];
-    if (memcmp(last, b, 5)) {                                  /* diagnostics: every change of the raw report */
-        memcpy(last, b, 5);
-        ESP_LOGI(TAG, "touch raw %02x %02x %02x %02x %02x", b[0], b[1], b[2], b[3], b[4]);
-    }
     const int n = b[0] & 0x0F;
     if (n == 0 || n > 2) return TOUCH_UP;
     *x = ((b[1] & 0x0F) << 8) | b[2];
