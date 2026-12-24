@@ -5,16 +5,18 @@
 | Item | What it does |
 |---|---|
 | Books | the reader: plain text and EPUB |
-| Free books | browse, search and download books from Project Gutenberg, or from your own OPDS catalogue, over Wi-Fi (see below) |
+| Get books | send books from your phone, or browse, search and download them from Project Gutenberg or your own OPDS catalogue, over Wi-Fi (see below) |
+| Notes | short text notes, kept as `.txt` files on the card |
+| Minesweeper | three board sizes, with squares big enough for a finger |
 | Clock | large clock, date and a month calendar |
 | Dashboard | Wi-Fi: current weather and a 7-day forecast |
 | Settings | change the settings below on the device; saved to `config.txt` |
 | Front light | in Settings (and the reader menu): brightness and warmth. Tapping the title bar of the home screen turns the light on or off |
 | USB file transfer | the SD card appears as a drive on your computer (copy books, `update.bin`, edit `config.txt`). Eject it on the computer, then press POWER |
-| Update | looks for a new version over Wi-Fi, or installs `update.bin` from the top folder of the card (see below) |
-| About | battery (charge, voltage, current, temperature, capacity, health, cycles, time to full, use per day and days left), firmware, time and time zone, SD card, memory. Tapping the battery at the top right of the home screen opens it too. VOL+ there opens the display test (grey levels, fonts) |
+| System > Update | looks for a new version over Wi-Fi, or installs `update.bin` from the top folder of the card (see below) |
+| System > About | battery (charge, voltage, current, temperature, capacity, health, cycles, time to full, use per day and days left), firmware, time and time zone, SD card, memory. Tapping the battery at the top right of the home screen opens it too. VOL+ there opens the display test (grey levels, fonts) |
+| System > Boot stock firmware | saves a copy of this firmware to the SD card, then restarts into stock (see [DUAL-BOOT.md](DUAL-BOOT.md)) |
 | Power off | switches the device off (as stock does: TCA9555 P13 pulsed 15 times). Hold POWER to turn it on; it comes back to this firmware |
-| Boot stock firmware | saves a copy of this firmware to the SD card, then restarts into stock (see [DUAL-BOOT.md](DUAL-BOOT.md)) |
 
 VOL+ and VOL− move the highlight, POWER opens it. Tapping an item opens it too.
 The status line at the top shows the battery and the time.
@@ -74,6 +76,10 @@ Free books: Project Gutenberg's EPUB or "Plain Text UTF-8" downloads.
 - Chapters (EPUB): the book's chapters with their position in percent, the current one marked. Tap one, or
   VOL+/VOL− and POWER, to go there. Names come from the EPUB's table of contents (NCX, else the EPUB 3 `nav`),
   and for a chapter without one, its first `h1`–`h3` heading.
+- Search this book: type a word or a few words. Capitals, accents, curly quotes and line breaks don't matter. The
+  results show the words around each place and its position in percent, starting at the one nearest your page;
+  pick one to go there, where it is underlined.
+- Dictionary: type a word to see its meaning (below).
 - Text size (small, medium, large, extra large) and margins (narrow, normal, wide). The page re-flows and
   keeps your place.
 - Page: portrait, landscape with the printed keys on the left (device turned clockwise) or on the right, or
@@ -89,10 +95,19 @@ Free books: Project Gutenberg's EPUB or "Plain Text UTF-8" downloads.
   `custom/bookmarks.txt`.
 - Front light, and Close the book. The HOME key below the screen also closes the book.
 
-## Free books
+**Dictionary.** Hold a finger on a word for about half a second and a box shows its meaning; any tap or button closes
+it. It needs `custom/dictionary.txt` on the card, which the firmware doesn't include. Make it on a computer from
+[Open English WordNet](https://github.com/globalwordnet/english-wordnet) with `tools/mkdict.py`. Regular endings
+(cities, stopped, making) are worked out on the reader and irregular ones (went) are in the file. WordNet covers nouns,
+verbs, adjectives and adverbs, so words like "the" and "of" aren't found. The file is sorted and looked up with a
+binary search on the card, with no index in memory (`main/textfind.h`, `main/lookup.inc`); a look-up takes about 40 ms.
+Copy the file to the `custom` folder with USB file transfer. The box turns with the device, like the page.
 
-Books over Wi-Fi (`main/gutenberg.inc`). The first screen asks where to look:
+## Get books
 
+Books over Wi-Fi (`main/gutenberg.inc`, `main/phone.inc`). The first screen asks where to look:
+
+- **From your phone**: see below;
 - **Most popular**, **Newest**, **Random**, **Categories** (24 of Gutenberg's bookshelves) and **Search**
   (title or author), all from Project Gutenberg;
 - **My library**: your own OPDS catalogue, such as a Calibre content server on your network
@@ -115,6 +130,34 @@ already on the card opens straight away. While a book is open the list waits on 
 - gutendex.com (JSON) did not answer within 40 s, and Standard Ebooks' OPDS feed answers 401 (needs a login).
 - Every fetch connects to Wi-Fi with the framebuffer given back (as the Dashboard does), so it takes a few
   seconds.
+
+### From your phone
+
+The reader joins your Wi-Fi and serves a small web page. Scan the QR code on its screen with a phone (or type the
+address below it in any browser) on the **same Wi-Fi network**, choose EPUB or `.txt` files, or type a note, and
+send. Press POWER or HOME on the reader when you're done; it also stops after 10 minutes without use. Then it lists
+what arrived.
+
+- It takes about 1 MB per second: an 11 MB book in 10 s, of which 2.5 s was the card.
+- The screen can't change while books arrive, because Wi-Fi uses the framebuffer's memory. The phone shows the progress.
+- Files are only ever added: one with the name of a book already on the card is refused, and nothing can be read or
+  deleted from the phone.
+- The address ends in a random 4-digit code, new each time; after 50 wrong guesses the page stops answering. It is
+  plain HTTP, so others on the same network could see what is sent. Use it on a network you trust.
+- Guest networks often keep devices apart, and then the page won't open.
+
+## Notes
+
+`main/notes.inc`. Notes are `.txt` files in the `notes` folder of the card, up to 4000 characters each, titled by their
+first line. Tap in the text, or press VOL+/VOL−, to move the cursor. They are saved 5 seconds after the last key and
+on leaving. The X beside a note asks before deleting it. Each key takes a screen update of about 0.6 s, so for
+anything long, type it on a phone and send it with Get books > From your phone.
+
+## Minesweeper
+
+`main/mines.inc`, with the rules in `main/mines.h`. Easy is 7×9 squares (9 mines), Medium 8×11 (14), Hard 10×13 (25). The
+Dig and Flag buttons, or VOL+/VOL−, choose what a tap does; holding a square always flags it. The first dig is never
+a mine. POWER opens the menu. A game is kept while you use other screens, but not over a restart.
 
 ## Clock
 
@@ -233,7 +276,7 @@ be set on the device.
 | `read_size` | m | reader text size: `s`, `m`, `l`, `xl` |
 | `read_margins` | normal | reader margins: `narrow`, `normal`, `wide` |
 | `read_orient` | portrait | reader page: `portrait`, `left` (landscape, keys on the left), `right`, `auto` (turns with the device) |
-| `opds_url` | none | address of your own OPDS catalogue, for Free books > My library |
+| `opds_url` | none | address of your own OPDS catalogue, for Get books > My library |
 | `vcom` | 1200 | screen voltage (VCOM) in mV: 1200, 1600 or 2000, the levels of stock's "Black depth"; anything else counts as 1200. Not shown to reduce the greying of white areas; changes how dark blacks and greys look |
 | `title` | Custom firmware | the title at the top of the home screen (Settings has a keyboard for it) |
 

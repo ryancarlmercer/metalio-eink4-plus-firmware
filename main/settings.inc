@@ -197,7 +197,39 @@ static const char *const s_kb_rows[3][4] = {
     { "1234567890", "QWERTYUIOP", "ASDFGHJKL!", "ZXCVBNM?&:" },
     { "1234567890", "!@#$%^&*()", "-_=+[]{};:", "'\",./\\?|~`" },
 };
-/* bottom rows: Shift (2 keys wide), #+= (2), Space (3), Delete (3); then Cancel (5), Save (5) */
+static const char *s_kb_ok = "Save";                        /* the last key's label */
+/* The keys, from y0 down, kh high each. Bottom rows: Shift (2 keys wide), #+= (2), Space (3), Delete (3); then
+ * two wide ones (5 each). */
+static void kb_keys(int y0, int kh, int layer, const char *left, const char *right)
+{
+    char k[2] = { 0, 0 };
+    const int dy = kh * 2 / 3;                              /* baseline in a key */
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < KB_COLS; c++) {
+            const int x = 12 + c * KB_KW, y = y0 + r * kh;
+            fb_frame(x + 4, y + 4, KB_KW - 8, kh - 8, 2, L_BLACK);
+            k[0] = s_kb_rows[layer][r][c];
+            font_text_c(&font_title, x + KB_KW / 2, y + dy, k, 3);
+        }
+    static const struct { int c0, w; const char *t; } bot[4] = { { 0, 2, "Shift" }, { 2, 2, "#+=" }, { 4, 3, "Space" }, { 7, 3, "Delete" } };
+    for (int i = 0; i < 4; i++) {
+        const int x = 12 + bot[i].c0 * KB_KW, y = y0 + 4 * kh;
+        if ((i == 0 && layer == 1) || (i == 1 && layer == 2)) fb_rect(x + 4, y + 4, bot[i].w * KB_KW - 8, kh - 8, L_LIGHT);
+        fb_frame(x + 4, y + 4, bot[i].w * KB_KW - 8, kh - 8, 2, L_BLACK);
+        font_text_c(&font_body, x + bot[i].w * KB_KW / 2, y + dy - 4, bot[i].t, 3);
+    }
+    for (int i = 0; i < 2; i++) {
+        const int w = 5 * KB_KW, x = 12 + i * w, y = y0 + 5 * kh;
+        fb_frame(x + 4, y + 4, w - 8, kh - 8, 3, L_BLACK);
+        font_text_c(&font_body, x + w / 2, y + dy - 4, i ? right : left, 3);
+    }
+}
+static bool kb_tap(const event_t *e, int y0, int kh, int *r, int *c)     /* which key a tap is on */
+{
+    if (e->type != EV_TAP || e->y < y0 || e->y >= y0 + 6 * kh || e->x < 12 || e->x >= 12 + KB_COLS * KB_KW) return false;
+    *r = (e->y - y0) / kh; *c = (e->x - 12) / KB_KW;
+    return true;
+}
 static void draw_keyboard(const char *label, const char *hint, const char *t, int layer)
 {
     draw_header(label);
@@ -207,26 +239,7 @@ static void draw_keyboard(const char *label, const char *hint, const char *t, in
     while (*v && font_width(&font_title, v) > tw) v++;
     font_text(&font_title, 44, 212, *v ? v : " ", 3, tw);
     font_text(&font_small, 28, 290, hint, 2, SCR_W - 56);
-    char k[2] = { 0, 0 };
-    for (int r = 0; r < 4; r++)
-        for (int c = 0; c < KB_COLS; c++) {
-            const int x = 12 + c * KB_KW, y = KB_Y0 + r * KB_KH;
-            fb_frame(x + 4, y + 4, KB_KW - 8, KB_KH - 8, 2, L_BLACK);
-            k[0] = s_kb_rows[layer][r][c];
-            font_text_c(&font_title, x + KB_KW / 2, y + 70, k, 3);
-        }
-    static const struct { int c0, w; const char *t; } bot[4] = { { 0, 2, "Shift" }, { 2, 2, "#+=" }, { 4, 3, "Space" }, { 7, 3, "Delete" } };
-    for (int i = 0; i < 4; i++) {
-        const int x = 12 + bot[i].c0 * KB_KW, y = KB_Y0 + 4 * KB_KH;
-        if ((i == 0 && layer == 1) || (i == 1 && layer == 2)) fb_rect(x + 4, y + 4, bot[i].w * KB_KW - 8, KB_KH - 8, L_LIGHT);
-        fb_frame(x + 4, y + 4, bot[i].w * KB_KW - 8, KB_KH - 8, 2, L_BLACK);
-        font_text_c(&font_body, x + bot[i].w * KB_KW / 2, y + 64, bot[i].t, 3);
-    }
-    for (int i = 0; i < 2; i++) {
-        const int w = 5 * KB_KW, x = 12 + i * w, y = KB_Y0 + 5 * KB_KH;
-        fb_frame(x + 4, y + 4, w - 8, KB_KH - 8, 3, L_BLACK);
-        font_text_c(&font_body, x + w / 2, y + 64, i ? "Save" : "Cancel", 3);
-    }
+    kb_keys(KB_Y0, KB_KH, layer, "Cancel", s_kb_ok);
 }
 /* Returns true and fills out (outsz bytes, at most KB_LONG + 1) when the user saves. trim drops leading and
  * trailing spaces (a title; never a password). */
@@ -241,8 +254,8 @@ static bool edit_text_ex(const char *label, const char *hint, const char *start,
     while (s_fatal == ESP_OK) {
         const event_t e = wait_event(-1);
         if (e.type == EV_HOME || e.type == EV_SELECT) { memset(t, 0, sizeof(t)); return false; }
-        if (e.type != EV_TAP || e.y < KB_Y0 || e.y >= KB_Y0 + 6 * KB_KH || e.x < 12 || e.x >= 12 + KB_COLS * KB_KW) continue;
-        const int r = (e.y - KB_Y0) / KB_KH, c = (e.x - 12) / KB_KW;
+        int r, c;
+        if (!kb_tap(&e, KB_Y0, KB_KH, &r, &c)) continue;
         const size_t n = strlen(t);
         bool redraw_keys = false;
         if (r < 4) {

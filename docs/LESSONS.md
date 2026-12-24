@@ -67,6 +67,11 @@ In rough order of how long each took to find. Details are in the other docs.
     during sleep, and goes back to sleep after a wake with no button down and no touch.
 23. **A button can be down when you start.** After a power-off, POWER is still held as the firmware starts. Taking
     that reading as the idle level turned letting go into a press, which opened the first menu item.
+24. **"Slow hardware" can be a default.** Books sent over Wi-Fi crawled. The log showed the radio asleep for half the
+    session (ESP-IDF's default modem power saving), and lwIP's receive window was the default 5760 bytes, so the
+    sender kept waiting. With `esp_wifi_set_ps(WIFI_PS_NONE)`, a 17280-byte window and 16 KB writes to the card
+    (`write()`, not `fwrite()`), 11.2 MB took 10.3 s, 2.5 s of it on the card. The three were changed together, so how much
+    each one gave isn't known.
 
 ## Method that worked
 

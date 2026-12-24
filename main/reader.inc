@@ -8,8 +8,8 @@
  * EPUBs also have bold, italics, headings, centring and quotes (the .fmt file, see epub.inc).
  *
  * Reader keys: VOL- or a tap on the right two thirds / swipe left / the NEXT key = next page; VOL+, a tap on the
- * left third, swipe right or PREV = previous page; POWER or a tap at the top of the page = the reader menu
- * (text size, margins, go to, bookmarks, front light); HOME = back to the library.
+ * left third, swipe right or PREV = previous page; holding a finger on a word = its meaning; POWER or a tap at the top of the page = the reader menu
+ * (chapters, search, dictionary, text size, margins, go to, bookmarks, front light); HOME = back to the library.
  * Text size and margins are config.txt settings (read_size s/m/l/xl, read_margins narrow/normal/wide).
  * Bookmarks are kept in /custom/bookmarks.txt as "offset<TAB>file name" lines.
  */
@@ -68,8 +68,11 @@ static const char s_welcome[] =
     "Pages turn with a quick partial update. Every few pages the whole screen refreshes once, with a short black "
     "flash, to clear the faint ghost that e-ink builds up. You can change how often in custom/config.txt "
     "(full_every).\n\n"
+    "Hold a finger on a word to see its meaning, if the dictionary is on the card. The menu (POWER, or a tap at the top of "
+    "the page) has search, chapters, text size and more.\n\n"
     "Adding books\n\n"
-    "Copy .txt or .epub files into the books folder on the SD card, with a card reader or with USB file transfer. "
+    "Choose Get books, then From your phone. Or copy .txt or .epub files into the books folder on the SD card, with a card "
+    "reader or with USB file transfer. "
     "Project Gutenberg (gutenberg.org) has tens of thousands of free books as EPUB or \"Plain Text UTF-8\". An EPUB "
     "is converted to text the first time you open it, which takes a few seconds. Long file names "
     "and accented letters are fine.\n\n"
@@ -95,6 +98,7 @@ static const char s_welcome[] =
     "\xE2\x80\x9CYou want to tell me, and I have no objection to hearing it.\xE2\x80\x9D\n\n"
     "This was invitation enough.\n";
 
+#include "textfind.h"
 #include "cover.inc"
 #include "epub.inc"
 
@@ -303,6 +307,11 @@ static const font_t *rd_font(uint8_t st)
 static bool rd_space(char c) { return c == ' ' || c == '\t'; }
 static bool rd_eol(char c) { return c == '\n' || c == '\r'; }
 
+static long s_mark_a = -1, s_mark_b = -1;               /* text to underline: a search match, a word looked up */
+static int s_mark_y;                                    /* where its first line was drawn */
+static int s_hx = -1, s_hy;                             /* set: look for the character at this point instead of drawing */
+static long s_hoff;                                    /* its text offset, or -1 */
+
 /* Lays out one page starting at byte offset off; draws it if draw is set. Returns the offset of the first
  * byte that didn't fit (== s_bsize at the end of the book). Each line is measured first, then drawn, because a
  * centred one needs its width; its style at the first character decides its height, side and margins. */
@@ -363,14 +372,22 @@ static long rd_layout(long off, bool draw)
             i = j;
             w = x; z = i;
         }
-        if (draw) {
+        if (draw || (s_hx >= 0 && s_hy >= y && s_hy < y + lh)) {
             int xx = RD_X0 + in + (st & ST_CENTER ? (maxw - w) / 2 : st & ST_RIGHT ? maxw - w : 0);
             for (int k = a; k < z; ) {
                 if (s_rbuf[k] == '\r') { k++; continue; }
                 if (rd_space(s_rbuf[k])) { if (k > a) xx += space; while (k < z && rd_space(s_rbuf[k])) k++; continue; }
                 const char *p = s_rbuf + k;
                 const font_t *f = rd_font(fm_at(off + k));
-                xx += font_draw_cp(f, xx, y + lf->ascent, utf8_next(&p), 3);
+                const uint32_t c = utf8_next(&p);
+                const int cw = font_cp_width(f, c);
+                if (!draw) { if (s_hx >= xx && s_hx < xx + cw) s_hoff = off + k; }
+                else {
+                    font_draw_cp(f, xx, y + lf->ascent, c, 3);
+                    if (off + k == s_mark_a) s_mark_y = y;
+                    if (off + k >= s_mark_a && off + k < s_mark_b) fb_rect(xx, y + lf->ascent + 6, cw, 3, L_BLACK);
+                }
+                xx += cw;
                 k = (int)(p - s_rbuf);
             }
         }
@@ -515,6 +532,11 @@ static long rd_align(long off)
     }
     return sp >= 0 ? sp : off;
 }
+
+#define KB_LONG 64                                          /* the keyboard, in settings.inc */
+static const char *s_kb_ok;
+static bool edit_text_ex(const char *label, const char *hint, const char *start, char *out, size_t outsz, bool trim);
+#include "lookup.inc"
 
 /* ---- "Go to" screen: a bar to tap and -10/-1/+1/+10 buttons. Returns the percentage, or -1. ---- */
 #define GO_BAR_Y 330
@@ -705,9 +727,9 @@ static long rd_bookmarks(const char *name)
 }
 
 /* ---- reader menu ---- */
-enum { RM_BACK, RM_CHAPTERS, RM_SIZE, RM_MARGINS, RM_ORIENT, RM_GOTO, RM_BMK_ADD, RM_BMKS, RM_LIGHT, RM_LIBRARY, RM_N };
+enum { RM_BACK, RM_CHAPTERS, RM_SEARCH, RM_DICT, RM_SIZE, RM_MARGINS, RM_ORIENT, RM_GOTO, RM_BMK_ADD, RM_BMKS, RM_LIGHT, RM_LIBRARY, RM_N };
 #define RM_Y0 120
-#define RM_IH 92
+#define RM_IH 82
 static void draw_rmenu(const char *name, long off, int sel, const char *note)
 {
     char t[BOOK_NAME_MAX];
@@ -726,6 +748,8 @@ static void draw_rmenu(const char *name, long off, int sel, const char *note)
     snprintf(v[RM_ORIENT], 64, "Page: %s", rd_auto() ? "turns with the device" : ro == 1 ? "landscape, keys left" : ro == 2 ? "landscape, keys right" : "portrait");
     snprintf(v[RM_GOTO], 64, "Go to...");
     snprintf(v[RM_CHAPTERS], 64, "Chapters");
+    snprintf(v[RM_SEARCH], 64, "Search this book");
+    snprintf(v[RM_DICT], 64, "Dictionary");
     snprintf(v[RM_BMK_ADD], 64, here ? "Remove the bookmark on this page" : "Add bookmark here");
     snprintf(v[RM_BMKS], 64, "Bookmarks (%d)", nb);
     if (s_fl_bright > 0) snprintf(v[RM_LIGHT], 64, "Front light: %d%%", s_fl_bright); else snprintf(v[RM_LIGHT], 64, "Front light: off");
@@ -733,9 +757,9 @@ static void draw_rmenu(const char *name, long off, int sel, const char *note)
     for (int i = 0; i < RM_N; i++) {
         const int y = RM_Y0 + i * RM_IH;
         if (i == sel) { fb_rect(22, y + 6, SCR_W - 44, RM_IH - 12, L_LIGHT); fb_frame(22, y + 6, SCR_W - 44, RM_IH - 12, 3, L_BLACK); }
-        font_text(&font_title, 50, y + 62, v[i], 3, SCR_W - 100);
+        font_text(&font_title, 50, y + 57, v[i], 3, SCR_W - 100);
     }
-    if (note) font_text_c(&font_body, SCR_W / 2, RM_Y0 + RM_N * RM_IH + 60, note, 3);
+    if (note) font_text_c(&font_body, SCR_W / 2, RM_Y0 + RM_N * RM_IH + 42, note, 3);
     draw_footer("VOL+ / VOL-: move    POWER or tap: choose    HOME: close");
 }
 /* Returns the new offset (or the same one), or -1 to close the book. */
@@ -788,6 +812,21 @@ static long rd_menu(const char *name, long off)
             full = true;
             continue;
         }
+        case RM_SEARCH: {
+            const long at = rd_search(off);
+            if (at >= 0) {
+                s_nhist = 0;
+                s_rot = rd_orient();                       /* page starts depend on the page's shape */
+                rd_style();
+                const long p = sr_page(at);
+                s_rot = 0;
+                rd_style();
+                return p;
+            }
+            full = true;
+            continue;
+        }
+        case RM_DICT: dict_ask(); full = true; continue;
         case RM_GOTO: {
             const int p = rd_goto(rd_pct(off));
             if (p >= 0) { s_nhist = 0; return p >= 100 ? rd_prev(s_bsize) : rd_align((long)((int64_t)s_bsize * p / 100)); }
@@ -817,6 +856,31 @@ static long rd_menu(const char *name, long off)
     }
 }
 
+/* Waits for input with a page showing. With the page set to turn with the device, checks once a second which way
+ * up it is; *turned = the page is now laid out the other way and has to be drawn again. Once idle long enough to
+ * sleep, it waits for input as usual (so sleep and auto power-off still happen) and checks at the next press. */
+static int s_cand = -1, s_seen;                            /* a new way up must be seen twice */
+static event_t rd_wait(bool hold, bool *turned)
+{
+    const bool autor = rd_auto();
+    accel_on(autor);
+    *turned = false;
+    const int64_t idle = esp_timer_get_time() - s_last_input_us;
+    const bool poll = autor && (s_sleep_after_s <= 0 || idle < (int64_t)(s_sleep_after_s - 2) * 1000000);
+    const event_t e = hold ? wait_event_hold(poll ? 1000 : -1) : wait_event(poll ? 1000 : -1);
+    const int o = autor ? accel_orient() : -1;
+    if (o < 0 || o == s_rot) { s_cand = -1; s_seen = 0; return e; }
+    s_seen = o == s_cand ? s_seen + 1 : 1;
+    s_cand = o;
+    if (s_seen >= 2 || e.type != EV_TIMER) {               /* settled, or a key pressed the new way up */
+        s_auto_rot = s_rot = o;
+        rd_style();
+        s_nhist = 0;                                       /* page starts differ in the new shape */
+        s_cand = -1; s_seen = 0;
+        *turned = true;
+    }
+    return e;
+}
 static void app_read(const char *name)
 {
     char path[300];
@@ -846,33 +910,43 @@ static void app_read(const char *name)
     show_full();
     progress_set(name, off, next >= s_bsize);              /* now the book read last: its cover is the sleep screen */
     ESP_LOGI(TAG, "reader: %s, %ld bytes, from %ld", name, s_bsize, off);
-    int cand = -1, seen = 0;                               /* auto-rotate: a new way up must be seen twice */
+    s_cand = -1; s_seen = 0;
     while (s_fatal == ESP_OK) {
-        const bool autor = rd_auto();
-        accel_on(autor);
-        /* auto-rotate checks once a second while you're reading; once idle long enough to sleep, it waits
-         * for input as usual (so sleep and auto power-off still happen) and checks at the next press */
-        const int64_t idle = esp_timer_get_time() - s_last_input_us;
-        const bool poll = autor && (s_sleep_after_s <= 0 || idle < (int64_t)(s_sleep_after_s - 2) * 1000000);
-        const event_t e = wait_event(poll ? 1000 : -1);
-        if (autor) {
-            const int o = accel_orient();
-            if (o >= 0 && o != s_rot) {
-                seen = o == cand ? seen + 1 : 1;
-                cand = o;
-                if (seen >= 2 || e.type != EV_TIMER) {       /* settled, or a key pressed the new way up */
-                    s_auto_rot = s_rot = o;
-                    rd_style();
-                    s_nhist = 0;                           /* page starts differ in the new shape */
-                    rd_draw(name, off, &next);
-                    show_full();
-                    turns = 0;
-                    cand = -1; seen = 0;
-                    continue;                              /* that press was aimed at the old layout */
-                }
-            } else { cand = -1; seen = 0; }
+        bool turned;
+        const event_t e = rd_wait(true, &turned);
+        if (turned) {                                      /* a press that came with it was aimed at the old layout */
+            rd_draw(name, off, &next);
+            show_full();
+            turns = 0;
+            continue;
         }
         if (e.type == EV_TIMER) continue;
+        if (e.type == EV_HOLD) {                           /* a word's meaning, in a box over the page */
+            char w[DC_WORD * 2];
+            long a, b;
+            if (!rd_word_at(off, e.x, e.y, w, sizeof(w), &a, &b)) continue;
+            const long ma = s_mark_a, mb = s_mark_b;
+            s_mark_a = a; s_mark_b = b;
+            rd_draw(name, off, &next);
+            dict_box(w, e.y);
+            if (pu_begin_all(0, 0, VW, VH)) show_partial_now(); else show_full();
+            while (rd_wait(false, &turned).type == EV_TIMER) {       /* any press closes it */
+                if (!turned) continue;
+                /* the page the other way up holds more or less text: go on to the one with the word */
+                for (long nx; (nx = rd_layout(off, false)) <= a && nx < s_bsize; ) off = nx;
+                rd_draw(name, off, &next);
+                dict_box(w, s_mark_y);
+                show_full();
+                turns = 0;
+            }
+            s_mark_a = ma; s_mark_b = mb;
+            rd_draw(name, off, &next);
+            turns += 2;
+            if (s_partials_since_full >= full_every + 2) show_full();
+            else if (pu_begin_all(0, 0, VW, VH)) show_partial_now();
+            else show_full();
+            continue;
+        }
         int dir = 0;
         switch (e.type) {
         case EV_DOWN: case EV_NEXT: case EV_SWIPE_L: dir = 1; break;
@@ -909,6 +983,7 @@ static void app_read(const char *name)
             to = rd_prev(off);
         }
         off = to;
+        s_mark_a = s_mark_b = -1;
         rd_draw(name, off, &next);
         if (++turns % full_every == 0) show_full();
         else if (pu_begin_all(0, 0, VW, VH)) show_partial_now();
@@ -917,6 +992,7 @@ static void app_read(const char *name)
     }
 out:
     s_rot = 0;
+    s_mark_a = s_mark_b = -1;
     accel_on(false);
     progress_set(name, off, next >= s_bsize);
     free(s_rbuf); s_rbuf = NULL;

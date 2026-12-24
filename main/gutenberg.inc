@@ -1,5 +1,5 @@
 /*
- * Free books: Project Gutenberg (popular, newest, random, categories, search) and your own OPDS catalogue
+ * Get books: Project Gutenberg (popular, newest, random, categories, search) and your own OPDS catalogue
  * (a Calibre content server, for example), over Wi-Fi. A book's EPUB is downloaded to /books and opened.
  *
  * Every list is an OPDS feed (Atom XML). Gutenberg's:
@@ -220,12 +220,12 @@ static void gb_wrap(const font_t *f, int y, int line_h, const char *s, int max_l
 }
 static void gb_busy(const char *l1, const char *l2)
 {
-    draw_message("Free books", l1, l2);
+    draw_message("Get books", l1, l2);
     show_full();
 }
 static void gb_draw_list(const char *what, int first_no, int page, int sel, bool prev_feed)
 {
-    draw_header("Free books");
+    draw_header("Get books");
     font_text(&font_body, 30, 150, what, 2, SCR_W - 60);
     for (int r = 0; r < GB_ROWS; r++) {
         const int i = page * GB_ROWS + r;
@@ -275,7 +275,7 @@ static void gb_book(const gb_book_t *b)
     const bool have = stat(path, &st) == 0 && st.st_size > 0;
     const char *note = NULL;
     for (;;) {
-        draw_header("Free books");
+        draw_header("Get books");
         gb_wrap(&font_title, 300, 64, b->title, 4);
         gb_wrap(&font_body, 580, 48, b->author[0] ? b->author : "Unknown author", 2);
         char s[64];
@@ -433,7 +433,7 @@ static const struct { const char *name; int shelf; } s_shelves[] = {
     { "Short stories", 69 }, { "Travel", 75 }, { "Western", 77 },
 };
 #define GB_NSHELF ((int)(sizeof(s_shelves) / sizeof(s_shelves[0])))
-enum { GS_POPULAR, GS_NEWEST, GS_RANDOM, GS_SHELVES, GS_SEARCH, GS_MINE, GS_MINE_SET, GS_N };
+enum { GS_PHONE, GS_POPULAR, GS_NEWEST, GS_RANDOM, GS_SHELVES, GS_SEARCH, GS_MINE, GS_MINE_SET, GS_N };
 #define GS_Y0 130
 #define GS_IH 104
 static void gb_draw_menu(const char *const *rows, const char *const *subs, int n, int sel, const char *title, const char *foot)
@@ -485,14 +485,15 @@ static void app_gutenberg(void)
     static char url[GB_HREF], what[KB_LONG + 32];
     while (s_fatal == ESP_OK) {
         const char *mine = cfg_get("opds_url", "");
-        static const char *const rows[GS_N] = { "Most popular", "Newest", "Random", "Categories", "Search", "My library", "My library's address" };
-        const char *subs[GS_N] = { "Project Gutenberg's most downloaded", "Most recently added to Gutenberg", "A different selection every time",
+        static const char *const rows[GS_N] = { "From your phone", "Most popular", "Newest", "Random", "Categories", "Search", "My library", "My library's address" };
+        const char *subs[GS_N] = { "Send books and notes over your Wi-Fi", "Project Gutenberg's most downloaded", "Most recently added to Gutenberg", "A different selection every time",
                                    "Adventure, mystery, science fiction, poetry...", "Find a title or author on Gutenberg",
                                    mine[0] ? "Your own OPDS catalogue (Calibre and others)" : "Set its address first (next row)",
                                    mine[0] ? mine : "For example http://192.168.1.20:8080/opds" };
-        const int c = gb_menu(rows, subs, GS_N, GS_N, "Free books");
+        const int c = gb_menu(rows, subs, GS_N, GS_N, "Get books");
         if (c < 0) return;
         switch (c) {
+        case GS_PHONE: free(s_gb); s_gb = NULL; app_phone(); s_gb = calloc(GB_PER_FEED, sizeof(gb_book_t)); if (!s_gb) s_fatal = ESP_ERR_NO_MEM; break;
         case GS_POPULAR: gb_list(GB_URL "/ebooks/search.opds/?sort_order=downloads", "Most popular", 0); break;
         case GS_NEWEST: gb_list(GB_URL "/ebooks/search.opds/?sort_order=release_date", "Newest", 0); break;
         case GS_RANDOM: gb_list(GB_URL "/ebooks/search.opds/?sort_order=random", "Random", 0); break;
@@ -507,7 +508,10 @@ static void app_gutenberg(void)
         }
         case GS_SEARCH: {
             char q[KB_LONG + 1], qe[160];
-            if (!edit_text_ex("Search Project Gutenberg", "A title or an author", "", q, sizeof(q), true) || !q[0]) break;
+            s_kb_ok = "Search";
+            const bool go = edit_text_ex("Search Project Gutenberg", "A title or an author", "", q, sizeof(q), true);
+            s_kb_ok = "Save";
+            if (!go || !q[0]) break;
             url_enc(q, qe, sizeof(qe));
             snprintf(url, sizeof(url), GB_URL "/ebooks/search.opds/?query=%s", qe);
             snprintf(what, sizeof(what), "Search: %s", q);

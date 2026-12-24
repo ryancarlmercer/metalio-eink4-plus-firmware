@@ -537,7 +537,7 @@ static void fl_set(int bright, int warm)
 }
 
 /* ---------------- input events ---------------- */
-typedef enum { EV_NONE, EV_UP, EV_DOWN, EV_SELECT, EV_TAP, EV_SWIPE_L, EV_SWIPE_R, EV_HOME, EV_PREV, EV_NEXT, EV_TIMER } ev_type_t;
+typedef enum { EV_NONE, EV_UP, EV_DOWN, EV_SELECT, EV_TAP, EV_SWIPE_L, EV_SWIPE_R, EV_HOME, EV_PREV, EV_NEXT, EV_TIMER, EV_HOLD } ev_type_t;
 typedef struct { ev_type_t type; int x, y; } event_t;
 
 static int s_sleep_after_s = 60;
@@ -563,10 +563,22 @@ static void battery_log(void)
     last = now;
 }
 
+/* A finger held still for half a second is an EV_HOLD, at once and not on lifting, but only for screens that ask
+ * (wait_event_hold); elsewhere it stays a tap. */
+#define HOLD_US 500000
+static bool s_hold_ok;
+static void touch_view(int *x, int *y)                      /* portrait -> the view's coordinates, inside the screen */
+{
+    const int a = *x, b = *y;
+    if (s_rot == 1) { *x = SCR_H - 1 - b; *y = a; } else if (s_rot == 2) { *x = b; *y = SCR_W - 1 - a; }
+    *x = *x < 0 ? 0 : *x < VW ? *x : VW - 1;
+    *y = *y < 0 ? 0 : *y < VH ? *y : VH - 1;
+}
 static event_t touch_poll(void)
 {
-    static bool down;
+    static bool down, held;
     static int x0, y0, x1, y1;
+    static int64_t t_down;
     event_t e = { EV_NONE, 0, 0 };
     if (!s_touch_ok) return e;
     /* the INT line is only a hint, as in stock (touch_input.c): also poll every 20 ms, so a missed or stuck
@@ -578,10 +590,17 @@ static event_t touch_poll(void)
     int x, y;
     const int t = touch_read(&x, &y);
     if (t == TOUCH_DOWN) {
-        if (!down) { down = true; x0 = x; y0 = y; }
+        if (!down) { down = true; held = false; x0 = x; y0 = y; t_down = tnow; }
         x1 = x; y1 = y;
+        if (s_hold_ok && !held && tnow - t_down > HOLD_US && y0 < SCR_H && abs(x1 - x0) < 30 && abs(y1 - y0) < 30) {
+            held = true;
+            ESP_LOGI(TAG, "touch (%d,%d) held", x0, y0);
+            e.type = EV_HOLD; e.x = x0; e.y = y0;
+            touch_view(&e.x, &e.y);
+        }
     } else if (t == TOUCH_UP && down) {
         down = false;
+        if (held) { held = false; return e; }             /* already reported */
         const int dx = x1 - x0, dy = y1 - y0;
         ESP_LOGI(TAG, "touch (%d,%d) -> (%d,%d)", x0, y0, x1, y1);
         if (y0 >= SCR_H + 100) {                            /* printed keys below the screen */
@@ -713,6 +732,14 @@ static event_t wait_event(int timeout_ms)
         }
         vTaskDelay(pdMS_TO_TICKS(15));
     }
+}
+
+static event_t wait_event_hold(int timeout_ms)
+{
+    s_hold_ok = true;
+    const event_t e = wait_event(timeout_ms);
+    s_hold_ok = false;
+    return e;
 }
 
 static void board_init(void)

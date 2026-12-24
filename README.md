@@ -26,8 +26,11 @@ including the dead ends, so the next person doesn't repeat them.
 | Power off, auto power-off when unused, battery details and use per day | working |
 | Books: plain text and EPUB, with saved positions, text size, margins, go to, bookmarks, chapter list, landscape and auto-rotate | working |
 | EPUB formatting (bold, italics, headings, centring), covers on the sleep screen, library by last read | working |
-| Free books: Project Gutenberg (popular, newest, random, categories, search) | working |
-| Free books: your own OPDS catalogue (Calibre and others) | written, not tried with a real server |
+| Get books: Project Gutenberg (popular, newest, random, categories, search) | working |
+| Get books: your own OPDS catalogue (Calibre and others) | written, not tried with a real server |
+| Get books: send books and notes from a phone over Wi-Fi (QR code) | working |
+| Search inside a book; dictionary (hold a word) | working |
+| Notes; Minesweeper | working |
 | Front light (brightness and warmth) | working |
 | USB file transfer (the SD card as a drive on your computer) and update from the SD card | working |
 | Update over Wi-Fi from the latest GitHub release | working |
@@ -45,7 +48,7 @@ How to use it, the controls and the settings file: [docs/APPS.md](docs/APPS.md).
 2. Copy it to the **root** (top folder) of the device's microSD card.
 3. Restart the device. Stock says it found new firmware on the SD card: choose **Upgrade**.
    It installs into the second slot and boots it.
-4. To go back to stock, choose **Boot stock firmware** in the menu. Before restarting, the custom firmware
+4. To go back to stock, choose **System > Boot stock firmware** in the menu. Before restarting, the custom firmware
    saves a copy of itself back to the SD card, so stock offers **Upgrade** (switch to custom) or
    **Cancel** (stay in stock) on every boot.
 
@@ -73,7 +76,7 @@ bring-up and diagnostic programs that got the panel working; they're kept as ref
 
 | File | What's in it |
 |---|---|
-| [docs/APPS.md](docs/APPS.md) | using the firmware: home menu, Books, Clock, Dashboard, sleep, `config.txt` |
+| [docs/APPS.md](docs/APPS.md) | using the firmware: home menu, Books, Get books, Notes, Minesweeper, Clock, Dashboard, sleep, `config.txt` |
 | [docs/HARDWARE.md](docs/HARDWARE.md) | chip, pin map, I²C devices, expander ports, buttons, touch, battery, RTC, the shared interrupt line, stock settings in NVS |
 | [docs/DISPLAY.md](docs/DISPLAY.md) | how the e-ink panel is driven: power, timing, frame start, pixel format, greys, partial updates |
 | [docs/DUAL-BOOT.md](docs/DUAL-BOOT.md) | flash layout, boot slots, the SD-card switch, and the approaches that don't work |
@@ -96,3 +99,6 @@ MIT, see [LICENSE](LICENSE). The stock firmware is © CloudZao and published by 
 <https://github.com/CloudZao/Metalio-E-INK4-Plus>; none of it is copied here.
 The Lato typeface (`fonts/`, rendered into `main/fonts.c` by `tools/mkfont.py`) is by Łukasz Dziedzic,
 under the SIL Open Font License 1.1 (`fonts/Lato-OFL.txt`).
+The optional dictionary file is made by `tools/mkdict.py` from
+[Open English WordNet](https://github.com/globalwordnet/english-wordnet) (CC BY 4.0), which is derived from
+[Princeton WordNet](https://wordnet.princeton.edu); it isn't part of this repository.

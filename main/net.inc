@@ -187,7 +187,9 @@ static esp_err_t wifi_start(void)
     esp_netif_dhcpc_start(s_sta);                          /* stopped by wifi_off(); starts once the link is up */
     esp_wifi_set_storage(WIFI_STORAGE_RAM);
     esp_wifi_set_mode(WIFI_MODE_STA);
-    return esp_wifi_start();
+    const esp_err_t e = esp_wifi_start();
+    esp_wifi_set_ps(WIFI_PS_NONE);                         /* it is only on for a short while; power saving makes downloads crawl */
+    return e;
 }
 static bool wifi_join(const char *ssid, const char *pass)
 {

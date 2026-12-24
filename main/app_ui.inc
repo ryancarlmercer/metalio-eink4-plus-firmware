@@ -15,6 +15,7 @@
  */
 #include "esp_chip_info.h"
 #include <unistd.h>
+#include <fcntl.h>
 #include <errno.h>
 #include "esp_vfs_fat.h"
 #include "sdmmc_cmd.h"
@@ -90,26 +91,29 @@ static void draw_footer(const char *s)
 #include "dash.inc"
 #include "settings.inc"
 #include "wifi.inc"
+#include "notes.inc"
+#include "phone.inc"
 #include "gutenberg.inc"
+#include "mines.inc"
 #include "usbdisk.inc"
 
 /* ---------------- home ---------------- */
 static const struct { const char *title, *sub; } s_home[] = {
     { "Books", "Read .txt and EPUB books from the SD card" },
-    { "Free books", "Download from Project Gutenberg over Wi-Fi" },
+    { "Get books", "From your phone, or free from Project Gutenberg" },
+    { "Notes", "Short texts, typed here or sent from your phone" },
+    { "Minesweeper", "Find the mines without digging one up" },
     { "Clock", "Time and calendar; sleeps between minutes" },
     { "Dashboard", "Weather and 7-day forecast over Wi-Fi" },
     { "Settings", "Front light, reader, time, weather, sleep" },
     { "USB file transfer", "The SD card as a drive on your computer" },
-    { "Update", "New versions over Wi-Fi or from the SD card" },
-    { "About", "Battery, memory, storage" },
-    { "Boot stock firmware", "Saves this firmware to SD, then restarts" },
+    { "System", "Updates, about, and the stock firmware" },
     { "Power off", "Hold POWER to turn it on again" },
 };
 #define HOME_N  ((int)(sizeof(s_home) / sizeof(s_home[0])))
 #define HOME_Y0 120
 #define HOME_IH 102
-enum { HOME_BOOKS, HOME_FREE, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_USB, HOME_UPDATE, HOME_ABOUT, HOME_STOCK, HOME_POWEROFF };
+enum { HOME_BOOKS, HOME_FREE, HOME_NOTES, HOME_MINES, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_USB, HOME_SYSTEM, HOME_POWEROFF };
 
 static void home_item(int i, bool sel)
 {
@@ -429,6 +433,21 @@ static bool app_update_from_sd(void)
 }
 #include "update.inc"
 
+/* Home > System; true when the device should restart into stock */
+static bool app_system(void)
+{
+    static const char *const rows[] = { "Update", "About", "Boot stock firmware" };
+    static const char *const subs[] = { "New versions over Wi-Fi or from the SD card", "Battery, memory, storage", "Saves this firmware to SD, then restarts" };
+    while (s_fatal == ESP_OK) {
+        const int c = gb_menu(rows, subs, 3, 3, "System");
+        if (c < 0) break;
+        if (c == 0 && app_update()) { s_no_self_copy = true; return true; }
+        if (c == 1) screen_about();
+        if (c == 2) return true;
+    }
+    return false;
+}
+
 /* ---------------- sleep screen ----------------
  * The framebuffer is saved to the card, a "Sleeping" screen is drawn, and on wake the saved screen is
  * read back and shown again. No card, no sleep screen: the last screen just stays up. */
@@ -663,19 +682,20 @@ void app_main(void)
         if (open < 0) continue;
         sel = open;
         ESP_LOGW(TAG, "open: %s", s_home[open].title);
-        if (open == HOME_STOCK) break;
+        bool stock = false;
         switch (open) {
         case HOME_BOOKS: app_books(); break;
         case HOME_FREE: app_gutenberg(); break;
+        case HOME_NOTES: app_notes(); break;
+        case HOME_MINES: app_mines(); break;
         case HOME_CLOCK: app_clock(); break;
         case HOME_DASH: app_dashboard(); break;
         case HOME_SETTINGS: app_settings(); break;
         case HOME_USB: app_usb_disk(); break;
-        case HOME_UPDATE: if (app_update()) { s_no_self_copy = true; open = HOME_STOCK; } break;
-        case HOME_ABOUT: screen_about(); break;
+        case HOME_SYSTEM: stock = app_system(); break;
         case HOME_POWEROFF: power_off_device(); break;
         }
-        if (open == HOME_STOCK) break;
+        if (stock) break;
         redraw = true;
     }
     power_off();                                           /* no-op unless something left it on */
