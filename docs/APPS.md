@@ -61,7 +61,8 @@ version are converted once more to make them. The text itself comes out the same
 page's first word with a binary search in the file.
 
 **Covers** (`main/cover.inc`): the picture the EPUB names as its cover (JPEG, baseline or progressive, or PNG) is
-scaled to the screen's width and dithered to the 4 grey levels at conversion. It is decoded by rows in about 50 KB:
+scaled to the screen's width and dithered to the 4 grey levels at conversion. Covers that use little of the
+brightness range (cloth bindings, faded scans) are stretched first. It is decoded by rows in about 50 KB:
 only the brightness, each 8×8 JPEG block turned directly into the size needed. A progressive JPEG's scans are
 collected in a temporary file and added up; its refinement scans are skipped. Interlaced PNGs, CMYK JPEGs and GIFs aren't
 supported.

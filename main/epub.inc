@@ -855,7 +855,7 @@ done:
     }
     free(e); free(t);
     if (dst_tmp) {
-        if (!cover || cover_make(EP_TMP("img"), EP_TMP("cov"), EP_TMP("dct"))) unlink(EP_TMP("cov"));
+        if (!cover || cover_make(EP_TMP("img"), EP_TMP("cov"), EP_TMP("dct"), EP_TMP("gry"))) unlink(EP_TMP("cov"));
         unlink(EP_TMP("img"));
     }
     if (err && dst_tmp) unlink(dst_tmp);
@@ -938,8 +938,8 @@ static bool epub_prepare(const char *name, char *out, size_t sz)
     epub_side_path(out, ".fmt", fmt, sizeof(fmt));
     epub_side_path(out, ".cov", cov, sizeof(cov));
     struct stat ct;
-    /* books converted before v0.3 have no .toc yet, before v0.4 no .fmt; converting again gives the same text */
-    if (!stat(out, &ct) && ct.st_size > 0 && !stat(toc, &ct) && !stat(fmt, &ct)) return true;
+    /* books converted before v0.3 have no .toc yet, before v0.4 no .fmt or a flat cover; converting again gives the same text */
+    if (!stat(out, &ct) && ct.st_size > 0 && !stat(toc, &ct) && !stat(fmt, &ct) && !cover_old(cov)) return true;
 
     char t[BOOK_NAME_MAX];
     if (!epub_title(name, t, sizeof(t))) { strlcpy(t, name, sizeof(t)); t[strlen(t) - 5] = 0; }

@@ -1,7 +1,7 @@
 /* Book covers for the sleep screen: a JPEG or PNG file -> a dithered 4-level picture that fits the screen.
  *
  * Done once, when an EPUB is converted, and saved next to the text as <name>.<size>.cov:
- *   "COV1", width and height (16-bit LE), then rows of 2-bit levels (0 white .. 3 black), first pixel in bits 0-1.
+ *   "COV2", width and height (16-bit LE), then rows of 2-bit levels (0 white .. 3 black), first pixel in bits 0-1.
  *
  * There is no room for a whole picture in RAM, so everything streams by rows:
  * - JPEG: only the brightness (first component) is decoded. Each 8x8 block is turned straight into NxN pixels
@@ -10,7 +10,9 @@
  *   and added up at the end; the refinement scans (the last bit or two of precision) are skipped, because
  *   reading them needs every block's history in RAM and 4 grey levels don't show the difference.
  * - PNG: inflated through tinfl, unfiltered row by row, transparency on white. Not interlaced ones.
- * - then an exact area-average resize and Floyd-Steinberg dithering.
+ * - then an exact area-average resize into a temporary file of grey rows, which also counts the brightnesses.
+ * - from that: a contrast stretch for covers that use little of the range (cloth bindings, faded scans), and
+ *   Floyd-Steinberg dithering. ("COV1" files were made before the stretch.)
  */
 #include <math.h>
 #include "miniz.h"
@@ -25,13 +27,12 @@ typedef struct {
     int sw, sh, dw, dh;                      /* source and result size */
     int sy, need, outn;                      /* source rows taken; part of the result row still to fill; rows written */
     uint32_t *acc;                           /* dw */
-    uint8_t *h;                              /* dw: the source row at the result's width */
-    int16_t *e0, *e1;                        /* dw + 2: dither errors of this row and the next */
-    uint8_t *line;
+    uint8_t *h, *line;                       /* dw: the source row at the result's width; a result row */
+    uint32_t hist[256];
     bool err;
 } cv_out_t;
 
-static void cv_out_free(cv_out_t *c) { free(c->acc); free(c->h); free(c->e0); free(c->e1); free(c->line); memset(c, 0, sizeof(*c)); }
+static void cv_out_free(cv_out_t *c) { free(c->acc); free(c->h); free(c->line); memset(c, 0, sizeof(*c)); }
 static const char *cv_out_begin(cv_out_t *c, FILE *o, int sw, int sh)
 {
     memset(c, 0, sizeof(*c));
@@ -43,32 +44,21 @@ static const char *cv_out_begin(cv_out_t *c, FILE *o, int sw, int sh)
     c->need = sh;
     c->acc = calloc(c->dw, sizeof(uint32_t));
     c->h = malloc(c->dw);
-    c->e0 = calloc(c->dw + 2, sizeof(int16_t));
-    c->e1 = calloc(c->dw + 2, sizeof(int16_t));
-    c->line = malloc((c->dw + 3) / 4);
-    if (!c->acc || !c->h || !c->e0 || !c->e1 || !c->line) return "not enough memory";
-    const uint8_t hd[8] = { 'C', 'O', 'V', '1', c->dw & 255, c->dw >> 8, c->dh & 255, c->dh >> 8 };
+    c->line = malloc(c->dw);
+    if (!c->acc || !c->h || !c->line) return "not enough memory";
+    const uint8_t hd[8] = { 'C', 'O', 'V', '2', c->dw & 255, c->dw >> 8, c->dh & 255, c->dh >> 8 };
     if (fwrite(hd, 1, 8, o) != 8) c->err = true;
     return NULL;
 }
 static void cv_emit(cv_out_t *c)             /* one finished result row in acc */
 {
-    int16_t *e = c->e0 + 1, *n = c->e1 + 1;
-    memset(c->e1, 0, (c->dw + 2) * sizeof(int16_t));
-    memset(c->line, 0, (c->dw + 3) / 4);
     for (int x = 0; x < c->dw; x++) {
-        const int v = (int)(c->acc[x] / (uint32_t)c->sh) + e[x] / 16;
-        int l = 0, best = 1 << 30;
-        for (int k = 0; k < 4; k++) { const int d = abs(v - s_cov_lum[k]); if (d < best) { best = d; l = k; } }
-        int q = v - s_cov_lum[l];
-        q = q > 128 ? 128 : q < -128 ? -128 : q;
-        e[x + 1] += q * 7; n[x - 1] += q * 3; n[x] += q * 5; n[x + 1] += q;
-        c->line[x >> 2] |= (uint8_t)(l << (2 * (x & 3)));
+        const uint8_t v = (uint8_t)(c->acc[x] / (uint32_t)c->sh);
+        c->line[x] = v; c->hist[v]++;
         c->acc[x] = 0;
     }
-    int16_t *t = c->e0; c->e0 = c->e1; c->e1 = t;
-    if (fwrite(c->line, 1, (c->dw + 3) / 4, c->o) != (size_t)(c->dw + 3) / 4) c->err = true;
-    c->outn++;
+    if (fwrite(c->line, 1, c->dw, c->o) != (size_t)c->dw) c->err = true;
+    if (++c->outn == c->dh && fwrite(c->hist, 1, sizeof(c->hist), c->o) != sizeof(c->hist)) c->err = true;
 }
 static void cv_row(cv_out_t *c, const uint8_t *src)      /* the next source row, sw grey bytes (255 = white) */
 {
@@ -93,6 +83,83 @@ static void cv_row(cv_out_t *c, const uint8_t *src)      /* the next source row,
         rem -= t; c->need -= t;
         if (!c->need) { cv_emit(c); c->need = c->sh; }
     }
+}
+
+/* What each brightness becomes. The range the picture really uses (its darkest and lightest 1 % left out) is
+ * stretched to black..white, at most 3 times: more only brings out grain. A picture that was flat also gets its
+ * middle lifted, as large mid-grey areas look darker on the panel than on a computer. One that already uses most
+ * of the range is left alone. */
+static void cv_curve(const uint32_t *hist, uint8_t *lut, int *lo_out, int *hi_out)
+{
+    uint32_t total = 0, n = 0;
+    int lo = -1, mid = -1, hi = -1;
+    for (int i = 0; i < 256; i++) total += hist[i];
+    for (int i = 0; i < 256; i++) {
+        n += hist[i];
+        if (lo < 0 && n > total / 100) lo = i;
+        if (mid < 0 && n > total / 2) mid = i;
+        if (hi < 0 && n >= total - total / 100) hi = i;
+    }
+    *lo_out = lo; *hi_out = hi;
+    for (int i = 0; i < 256; i++) lut[i] = (uint8_t)i;
+#ifndef COV_PLAIN                            /* the PC test compares with the plain picture */
+    const int range = hi > lo ? hi - lo : 1;
+    if (range >= 210) return;
+    const float gain = 255.0f / range > 3 ? 3 : 255.0f / range, span = range * gain;
+    float c = (lo + hi) / 2.0f;              /* where the stretched range is centred */
+    if (c < span / 2) c = span / 2;
+    if (c > 255 - span / 2) c = 255 - span / 2;
+    #define CV_LIN(v) (((v) - (lo + hi) / 2.0f) * gain + c)
+    float g = 1, m = CV_LIN(mid) / 255;
+    const float flat = range >= 160 ? 0 : range <= 80 ? 1 : (160 - range) / 80.0f;
+    if (m > 0.02f && m < 0.68f) g = logf(m + (0.68f - m) * flat) / logf(m);
+    if (g < 0.6f) g = 0.6f;
+    for (int i = 0; i < 256; i++) {
+        float v = CV_LIN(i) / 255;
+        v = v < 0 ? 0 : v > 1 ? 1 : v;
+        lut[i] = (uint8_t)(powf(v, g) * 255 + 0.5f);
+    }
+    #undef CV_LIN
+#endif
+}
+/* the grey rows in g -> the 4-level picture in o */
+static const char *cv_finish(FILE *g, FILE *o)
+{
+    uint8_t hd[8], lut[256];
+    int lo, hi;
+    if (fseek(g, 0, SEEK_SET) || fread(hd, 1, 8, g) != 8) return "can't read the SD card";
+    const int w = hd[4] | hd[5] << 8, h = hd[6] | hd[7] << 8;
+    const size_t lb = (size_t)(w + 3) / 4;
+    const char *err = NULL;
+    uint32_t *hist = malloc(256 * sizeof(uint32_t));
+    uint8_t *in = malloc(w), *line = malloc(lb);
+    int16_t *e0 = calloc(w + 2, sizeof(int16_t)), *e1 = calloc(w + 2, sizeof(int16_t));
+    if (!hist || !in || !line || !e0 || !e1) { err = "not enough memory"; goto done; }
+    if (fseek(g, 8 + (long)w * h, SEEK_SET) || fread(hist, 1, 1024, g) != 1024 || fseek(g, 8, SEEK_SET)) { err = "can't read the SD card"; goto done; }
+    cv_curve(hist, lut, &lo, &hi);
+    ESP_LOGI(TAG, "cover: brightness %d..%d, 128 becomes %d", lo, hi, lut[128]);
+    if (fwrite(hd, 1, 8, o) != 8) err = "can't write to the SD card";
+    for (int y = 0; y < h && !err; y++) {
+        if (y % 32 == 0) hw_wdt_feed();
+        if (fread(in, 1, w, g) != (size_t)w) { err = "can't read the SD card"; break; }
+        int16_t *e = e0 + 1, *n = e1 + 1;
+        memset(e1, 0, (w + 2) * sizeof(int16_t));
+        memset(line, 0, lb);
+        for (int x = 0; x < w; x++) {
+            const int v = lut[in[x]] + e[x] / 16;
+            int l = 0, best = 1 << 30;
+            for (int k = 0; k < 4; k++) { const int d = abs(v - s_cov_lum[k]); if (d < best) { best = d; l = k; } }
+            int q = v - s_cov_lum[l];
+            q = q > 128 ? 128 : q < -128 ? -128 : q;
+            e[x + 1] += q * 7; n[x - 1] += q * 3; n[x] += q * 5; n[x + 1] += q;
+            line[x >> 2] |= (uint8_t)(l << (2 * (x & 3)));
+        }
+        int16_t *t = e0; e0 = e1; e1 = t;
+        if (fwrite(line, 1, lb, o) != lb) err = "can't write to the SD card";
+    }
+done:
+    free(hist); free(in); free(line); free(e0); free(e1);
+    return err;
 }
 
 /* ---- JPEG ---- */
@@ -564,25 +631,36 @@ done:
 
 /* Turns the picture file img into the screen picture cov. Needs about 110 KB: call it with the framebuffer given
  * back. NULL, or why it can't. */
-static const char *cover_make(const char *img, const char *cov, const char *tmp_path)
+static const char *cover_make(const char *img, const char *cov, const char *tmp_path, const char *grey_path)
 {
     const int64_t t0 = esp_timer_get_time();
     char info[96] = "unknown kind of picture";
-    FILE *f = fopen(img, "rb"), *o = fopen(cov, "wb");
+    FILE *f = fopen(img, "rb"), *o = fopen(cov, "wb"), *g = fopen(grey_path, "w+b");
     const char *err = NULL;
     uint8_t m[4] = { 0 };
-    if (!f || !o || fread(m, 1, 4, f) != 4) err = "can't open its files";
+    if (!f || !o || !g || fread(m, 1, 4, f) != 4) err = "can't open its files";
     else {
         fseek(f, 0, SEEK_SET);
-        if (m[0] == 0xFF && m[1] == 0xD8) err = cover_jpeg(f, o, tmp_path, info, sizeof(info));
-        else if (m[0] == 0x89 && m[1] == 'P') err = cover_png(f, o, info, sizeof(info));
+        if (m[0] == 0xFF && m[1] == 0xD8) err = cover_jpeg(f, g, tmp_path, info, sizeof(info));
+        else if (m[0] == 0x89 && m[1] == 'P') err = cover_png(f, g, info, sizeof(info));
         else err = "it is neither JPEG nor PNG";
+        if (!err) err = cv_finish(g, o);
     }
     if (f) fclose(f);
+    if (g) { fclose(g); unlink(grey_path); }
     if (o && fclose(o) && !err) err = "can't write to the SD card";
     if (err) unlink(cov);
     ESP_LOGI(TAG, "cover: %s: %s, %lld ms", info, err ? err : "OK", (long long)((esp_timer_get_time() - t0) / 1000));
     return err;
+}
+static bool cover_old(const char *cov)       /* made before the contrast stretch */
+{
+    char m[4] = { 0 };
+    FILE *f = fopen(cov, "rb");
+    if (!f) return false;
+    const bool old = fread(m, 1, 4, f) == 4 && m[3] == '1';
+    fclose(f);
+    return old;
 }
 /* Draws a .cov picture centred in the full width, from the top down to at most y1. False if there is none. */
 static bool cover_draw(const char *cov, int y1)
@@ -590,7 +668,7 @@ static bool cover_draw(const char *cov, int y1)
     FILE *f = fopen(cov, "rb");
     if (!f) return false;
     uint8_t h[8], line[(COV_W + 3) / 4];
-    bool ok = fread(h, 1, 8, f) == 8 && !memcmp(h, "COV1", 4);
+    bool ok = fread(h, 1, 8, f) == 8 && !memcmp(h, "COV", 3);
     const int w = h[4] | h[5] << 8, ht = h[6] | h[7] << 8;
     if (w < 1 || w > COV_W || ht < 1 || ht > y1) ok = false;
     const int x0 = (SCR_W - w) / 2, y0 = (y1 - ht) / 2;
