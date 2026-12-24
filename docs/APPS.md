@@ -11,7 +11,7 @@
 | Settings | change the settings below on the device; saved to `config.txt` |
 | Front light | in Settings (and the reader menu): brightness and warmth. Tapping the title bar of the home screen turns the light on or off |
 | USB file transfer | the SD card appears as a drive on your computer (copy books, `update.bin`, edit `config.txt`). Eject it on the computer, then press POWER |
-| Update from SD card | installs `update.bin` from the top folder of the card (see below) |
+| Update | looks for a new version over Wi-Fi, or installs `update.bin` from the top folder of the card (see below) |
 | About | battery (charge, voltage, current, temperature, capacity, health, cycles, time to full, use per day and days left), firmware, time and time zone, SD card, memory. Tapping the battery at the top right of the home screen opens it too. VOL+ there opens the display test (grey levels, fonts) |
 | Power off | switches the device off (as stock does: TCA9555 P13 pulsed 15 times). Hold POWER to turn it on; it comes back to this firmware |
 | Boot stock firmware | saves a copy of this firmware to the SD card, then restarts into stock (see [DUAL-BOOT.md](DUAL-BOOT.md)) |
@@ -151,14 +151,20 @@ takes up to 63 characters and shows the end of long text.
 ## After a crash
 
 A crash, or an error the firmware can't recover from, restarts this firmware. Three in a row, each within a
-minute of starting, hand over to stock. "Boot stock firmware" and "Update from SD card" also go to stock.
+minute of starting, hand over to stock. "Boot stock firmware" and installing an update also go to stock.
 Going to stock resets the whole chip with the LP watchdog (`restart_into_stock` in `main/app_ui.inc`), because
 after a plain `esp_restart()` stock sometimes can't start its PSRAM ([LESSONS.md](LESSONS.md), 18).
 
 ## Updating
 
-Put the new `metalio-custom.bin`, renamed to `update.bin`, in the top folder of the SD card (USB file transfer
-is the easy way). **Update from SD card** shows what it found (name, version, build date, and whether it's
+**Update > Check over Wi-Fi** asks GitHub for this project's latest release, shows its version beside the one
+installed, and downloads it if you say so. The file goes to `custom/update-wifi.bin`; it is read back from the
+card and compared with the size and SHA-256 GitHub gives for it, then installed as below. It only looks when you
+ask; there is no check in the background. The code is in `main/update.inc`, and the reader for GitHub's answer in
+`main/release.h` (plain C, so it can be tested on a computer). A fork needs its own address in `UPD_API`.
+
+**Update > Install from SD card** is for a file of your own. Put the new `metalio-custom.bin`, renamed to
+`update.bin`, in the top folder of the SD card (USB file transfer is the easy way). It shows what it found (name, version, build date, and whether it's
 the version already installed) and asks before going on. A running program can't overwrite its own flash
 slot, and the other slot is stock's, so the install is done by stock: the file is renamed to
 `Metalio-E-Ink4-Plus.bin`, the device restarts into stock, you choose **Upgrade**, and stock writes it into

@@ -30,6 +30,7 @@ including the dead ends, so the next person doesn't repeat them.
 | Free books: your own OPDS catalogue (Calibre and others) | written, not tried with a real server |
 | Front light (brightness and warmth) | working |
 | USB file transfer (the SD card as a drive on your computer) and update from the SD card | working |
+| Update over Wi-Fi from the latest GitHub release | working |
 | Clock and month calendar | working |
 | Dashboard: Wi-Fi, time sync, weather and 7-day forecast | working |
 | Wi-Fi setup on the device (scan, pick, password keyboard) | working |

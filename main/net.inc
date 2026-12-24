@@ -280,7 +280,7 @@ static int http_get(const char *url, http_data_cb_t cb, void *ctx)
     http_sink_t sink = { cb, ctx };
     esp_http_client_config_t c = {
         .url = url, .event_handler = http_event, .user_data = &sink, .timeout_ms = 15000,
-        .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 2048, .buffer_size_tx = 1024,
+        .crt_bundle_attach = esp_crt_bundle_attach, .buffer_size = 2048, .buffer_size_tx = 2048,   /* GitHub redirects to a 1 KB address */
         .max_redirection_count = 5,
     };
     esp_http_client_handle_t h = esp_http_client_init(&c);

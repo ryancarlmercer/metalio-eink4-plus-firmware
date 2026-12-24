@@ -101,7 +101,7 @@ static const struct { const char *title, *sub; } s_home[] = {
     { "Dashboard", "Weather and 7-day forecast over Wi-Fi" },
     { "Settings", "Front light, reader, time, weather, sleep" },
     { "USB file transfer", "The SD card as a drive on your computer" },
-    { "Update from SD card", "Installs update.bin from the card" },
+    { "Update", "New versions over Wi-Fi or from the SD card" },
     { "About", "Battery, memory, storage" },
     { "Boot stock firmware", "Saves this firmware to SD, then restarts" },
     { "Power off", "Hold POWER to turn it on again" },
@@ -341,47 +341,50 @@ static void sd_copy_refresh(void)
     ESP_LOGW(TAG, "sd copy: replaced an older copy (%s %s): %s", ok ? d.date : "?", ok ? d.time : "", esp_err_to_name(err));
 }
 
-/* ---------------- update from the SD card ----------------
+/* ---------------- updates ----------------
  * A running app can't overwrite its own flash slot, and the other slot is stock's, so the install itself is
- * done by stock's SD upgrade: update.bin is checked, moved to the name stock looks for, and the device
+ * done by stock's SD upgrade: the new file is checked, moved to the name stock looks for, and the device
  * restarts into stock, which offers Upgrade and installs it into this slot. */
 #define SD_UPDATE SD_MOUNT "/update.bin"
 static bool s_no_self_copy;
-static bool app_update_from_sd(void)
+/* is path firmware that could go in our slot? Fills in *desc; returns what's wrong, or NULL */
+static const char *fw_check(const char *path, esp_app_desc_t *desc)
 {
-    char l1[160], l2[80];
-    const char *problem = NULL;
     struct stat st;
     uint8_t hdr[32 + sizeof(esp_app_desc_t)];
+    const esp_partition_t *me = esp_ota_get_running_partition();
+    FILE *f = fopen(path, "rb");
+    const size_t got = f ? fread(hdr, 1, sizeof(hdr), f) : 0;
+    if (f) fclose(f);
+    const esp_image_header_t *ih = (const esp_image_header_t *)hdr;
+    if (got != sizeof(hdr) || ih->magic != ESP_IMAGE_HEADER_MAGIC) return "The file is not a firmware image";
+    memcpy(desc, hdr + 32, sizeof(*desc));
+    if (ih->chip_id != ESP_CHIP_ID_ESP32S31) return "The file is for a different chip";
+    if (desc->magic_word != ESP_APP_DESC_MAGIC_WORD) return "The file has no app description";
+    if (!me || stat(path, &st) != 0 || (size_t)st.st_size > me->size) return "The file is too big for the slot";
+    desc->project_name[sizeof(desc->project_name) - 1] = 0; desc->version[sizeof(desc->version) - 1] = 0;
+    desc->date[sizeof(desc->date) - 1] = 0; desc->time[sizeof(desc->time) - 1] = 0;
+    return NULL;
+}
+/* shows what path holds and asks; true when it is staged and the device should restart into stock */
+static bool app_install(const char *path, const char *title)
+{
+    char l1[160], l2[80];
+    struct stat st;
     esp_app_desc_t desc;
-    if (sd_mount() != ESP_OK) problem = "No SD card";
-    else if (stat(SD_UPDATE, &st) != 0) problem = "No update.bin in the top folder of the card";
-    else {
-        const esp_partition_t *me = esp_ota_get_running_partition();
-        FILE *f = fopen(SD_UPDATE, "rb");
-        const size_t got = f ? fread(hdr, 1, sizeof(hdr), f) : 0;
-        if (f) fclose(f);
-        const esp_image_header_t *ih = (const esp_image_header_t *)hdr;
-        memcpy(&desc, hdr + 32, sizeof(desc));
-        if (got != sizeof(hdr) || ih->magic != ESP_IMAGE_HEADER_MAGIC) problem = "update.bin is not a firmware image";
-        else if (ih->chip_id != ESP_CHIP_ID_ESP32S31) problem = "update.bin is for a different chip";
-        else if (desc.magic_word != ESP_APP_DESC_MAGIC_WORD) problem = "update.bin has no app description";
-        else if (!me || (size_t)st.st_size > me->size) problem = "update.bin is too big for the slot";
-    }
-    if (problem) {
-        draw_message("Update from SD card", problem, "Copy update.bin to the card's top folder");
+    const char *problem = fw_check(path, &desc);
+    if (problem || stat(path, &st) != 0) {
+        draw_message(title, problem ? problem : "The file can't be read", NULL);
         draw_footer("Any button: back");
         show_full();
         wait_event(-1);
         return false;
     }
     const esp_app_desc_t *cur = esp_app_get_description();
-    desc.project_name[sizeof(desc.project_name) - 1] = 0; desc.version[sizeof(desc.version) - 1] = 0;
-    desc.date[sizeof(desc.date) - 1] = 0; desc.time[sizeof(desc.time) - 1] = 0;
-    draw_header("Update from SD card");
+    draw_header(title);
     int y = 190;
     #define L(font, col, ...) do { snprintf(l1, sizeof(l1), __VA_ARGS__); font_text(font, 34, y, l1, col, SCR_W - 68); y += 48; } while (0)
-    L(&font_body, 3, "Found update.bin, %ld KB", (long)(st.st_size / 1024));
+    L(&font_body, 3, "Ready to install, %ld KB", (long)(st.st_size / 1024));
     L(&font_body, 3, "%s %s", desc.project_name, desc.version);
     L(&font_body, 3, "built %s %s", desc.date, desc.time);
     y += 20;
@@ -399,9 +402,9 @@ static bool app_update_from_sd(void)
     do e = wait_event(-1); while (e.type != EV_SELECT && e.type != EV_UP && e.type != EV_DOWN && e.type != EV_HOME && e.type != EV_TAP);
     if (e.type != EV_SELECT) return false;
     unlink(SD_FW_PATH);
-    if (rename(SD_UPDATE, SD_FW_PATH) != 0) {
+    if (rename(path, SD_FW_PATH) != 0) {
         snprintf(l2, sizeof(l2), "Could not rename the file (errno %d)", errno);
-        draw_message("Update from SD card", l2, NULL);
+        draw_message(title, l2, NULL);
         show_full();
         vTaskDelay(pdMS_TO_TICKS(3000));
         return false;
@@ -413,6 +416,18 @@ static bool app_update_from_sd(void)
     for (int i = 0; i < 15; i++) { hw_wdt_feed(); vTaskDelay(pdMS_TO_TICKS(100)); }
     return true;
 }
+static bool app_update_from_sd(void)
+{
+    struct stat st;
+    const char *problem = sd_mount() != ESP_OK ? "No SD card" : stat(SD_UPDATE, &st) != 0 ? "No update.bin in the top folder of the card" : NULL;
+    if (!problem) return app_install(SD_UPDATE, "Update from SD card");
+    draw_message("Update from SD card", problem, "Copy update.bin to the card's top folder");
+    draw_footer("Any button: back");
+    show_full();
+    wait_event(-1);
+    return false;
+}
+#include "update.inc"
 
 /* ---------------- sleep screen ----------------
  * The framebuffer is saved to the card, a "Sleeping" screen is drawn, and on wake the saved screen is
@@ -656,7 +671,7 @@ void app_main(void)
         case HOME_DASH: app_dashboard(); break;
         case HOME_SETTINGS: app_settings(); break;
         case HOME_USB: app_usb_disk(); break;
-        case HOME_UPDATE: if (app_update_from_sd()) { s_no_self_copy = true; open = HOME_STOCK; } break;
+        case HOME_UPDATE: if (app_update()) { s_no_self_copy = true; open = HOME_STOCK; } break;
         case HOME_ABOUT: screen_about(); break;
         case HOME_POWEROFF: power_off_device(); break;
         }
