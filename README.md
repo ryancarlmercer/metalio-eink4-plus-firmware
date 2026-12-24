@@ -52,6 +52,9 @@ How to use it, the controls and the settings file: [docs/APPS.md](docs/APPS.md).
    saves a copy of itself back to the SD card, so stock offers **Upgrade** (switch to custom) or
    **Cancel** (stay in stock) on every boot.
 
+5. For the dictionary, copy [dictionary.txt](https://github.com/ryancarlmercer/metalio-eink4-plus-firmware/releases/download/v0.5.0/dictionary.txt) (13 MB) to the
+   `custom` folder of the card. The custom firmware makes that folder the first time it runs.
+
 **Note:** a stock network update also overwrites the second slot; repeat step 2 afterwards.
 Stock in slot one is never modified by any of this.
 
@@ -99,6 +102,6 @@ MIT, see [LICENSE](LICENSE). The stock firmware is © CloudZao and published by 
 <https://github.com/CloudZao/Metalio-E-INK4-Plus>; none of it is copied here.
 The Lato typeface (`fonts/`, rendered into `main/fonts.c` by `tools/mkfont.py`) is by Łukasz Dziedzic,
 under the SIL Open Font License 1.1 (`fonts/Lato-OFL.txt`).
-The optional dictionary file is made by `tools/mkdict.py` from
+The optional dictionary file, attached to the v0.5.0 release, is made by `tools/mkdict.py` from
 [Open English WordNet](https://github.com/globalwordnet/english-wordnet) (CC BY 4.0), which is derived from
-[Princeton WordNet](https://wordnet.princeton.edu); it isn't part of this repository.
+[Princeton WordNet](https://wordnet.princeton.edu); their notice is at the top of the file.

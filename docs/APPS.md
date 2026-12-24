@@ -96,8 +96,9 @@ Free books: Project Gutenberg's EPUB or "Plain Text UTF-8" downloads.
 - Front light, and Close the book. The HOME key below the screen also closes the book.
 
 **Dictionary.** Hold a finger on a word for about half a second and a box shows its meaning; any tap or button closes
-it. It needs `custom/dictionary.txt` on the card, which the firmware doesn't include. Make it on a computer from
-[Open English WordNet](https://github.com/globalwordnet/english-wordnet) with `tools/mkdict.py`. Regular endings
+it. It needs `custom/dictionary.txt` on the card: download [dictionary.txt](https://github.com/ryancarlmercer/metalio-eink4-plus-firmware/releases/download/v0.5.0/dictionary.txt)
+(13 MB, from the v0.5.0 release), or make it from [Open English WordNet](https://github.com/globalwordnet/english-wordnet)
+with `tools/mkdict.py`. Regular endings
 (cities, stopped, making) are worked out on the reader and irregular ones (went) are in the file. WordNet covers nouns,
 verbs, adjectives and adverbs, so words like "the" and "of" aren't found. The file is sorted and looked up with a
 binary search on the card, with no index in memory (`main/textfind.h`, `main/lookup.inc`); a look-up takes about 40 ms.
