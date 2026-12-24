@@ -418,6 +418,28 @@ static bool app_update_from_sd(void)
  * The framebuffer is saved to the card, a "Sleeping" screen is drawn, and on wake the saved screen is
  * read back and shown again. No card, no sleep screen: the last screen just stays up. */
 #define SLEEP_SAVE CUSTOM_DIR "/screen.bin"
+/* The cover of the book read last (made when the EPUB was converted), with its title and how far you are. */
+static bool sleep_cover(int soc)
+{
+    char name[BOOK_NAME_MAX], path[300], cov[300], t[BOOK_NAME_MAX], line[64];
+    long off; bool done;
+    if (cfg_int("sleep_screen", 1) != 1 || !progress_last(name, sizeof(name), &off, &done) || !is_epub(name)) return false;
+    if (!epub_text_path(name, path, sizeof(path))) return false;
+    epub_side_path(path, ".cov", cov, sizeof(cov));
+    fb_fill(L_WHITE);
+    if (!cover_draw(cov, SCR_H - 124)) return false;
+    char key[BOOK_NAME_MAX + 16];
+    bool known;
+    if (!epub_title_known(name, t, sizeof(t), &known, key, sizeof(key))) book_title(name, t, sizeof(t));
+    if (font_width(&font_body, t) > SCR_W - 60) font_text(&font_body, 30, SCR_H - 72, t, 3, SCR_W - 60);
+    else font_text_c(&font_body, SCR_W / 2, SCR_H - 72, t, 3);
+    const int p = book_pct(name, off, done);
+    int k = snprintf(line, sizeof(line), "Sleeping    ");
+    k += p == PCT_DONE ? snprintf(line + k, sizeof(line) - k, "Finished") : snprintf(line + k, sizeof(line) - k, "%d%% read", p);
+    if (soc >= 0) snprintf(line + k, sizeof(line) - k, "    Battery %d%%", soc);
+    font_text_c(&font_small, SCR_W / 2, SCR_H - 28, line, 2);
+    return true;
+}
 static bool sleep_screen(bool entering)
 {
     const size_t chunk = (size_t)(HEIGHT / FB_CHUNKS) * ROW_BYTES;
@@ -433,13 +455,15 @@ static bool sleep_screen(bool entering)
         char line[64];
         const int rot = s_rot;
         s_rot = 0;                                          /* the sleep screen is always portrait */
-        fb_fill(0);
-        fb_frame(24, 24, SCR_W - 48, SCR_H - 48, 3, 3);
-        font_text_c(&font_title, SCR_W / 2, 500, "Sleeping", 3);
-        font_text_c(&font_body, SCR_W / 2, 590, "Press a button or touch the screen", 2);
-        font_text_c(&font_body, SCR_W / 2, 635, "to wake up", 2);
         const battery_t b = battery_read();
-        if (b.ok) { snprintf(line, sizeof(line), "Battery %d%%", b.soc); font_text_c(&font_small, SCR_W / 2, SCR_H - 90, line, 2); }
+        if (!sleep_cover(b.ok ? b.soc : -1)) {
+            fb_fill(0);
+            fb_frame(24, 24, SCR_W - 48, SCR_H - 48, 3, 3);
+            font_text_c(&font_title, SCR_W / 2, 500, "Sleeping", 3);
+            font_text_c(&font_body, SCR_W / 2, 590, "Press a button or touch the screen", 2);
+            font_text_c(&font_body, SCR_W / 2, 635, "to wake up", 2);
+            if (b.ok) { snprintf(line, sizeof(line), "Battery %d%%", b.soc); font_text_c(&font_small, SCR_W / 2, SCR_H - 90, line, 2); }
+        }
         s_rot = rot;
         show_full();
         return s_fatal == ESP_OK;

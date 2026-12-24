@@ -58,6 +58,15 @@ In rough order of how long each took to find. Details are in the other docs.
 20. **Add up what a feature needs against what is free when it runs**, not at start-up. "Not enough memory" on
     some EPUBs had nothing to do with those books: converting takes 92 KB, and the open library had taken 23 KB.
     An e-ink panel keeps its picture without a framebuffer, so its 208 KB can be lent out.
+21. **Test a start from a real power-off, not only resets.** A reset leaves the TCA9555 as stock set it up; cutting
+    the power puts it back to all inputs (`cfg=0xff`). Up to v0.3.0 the custom firmware refused to touch panel power
+    in that state, stopped three times and handed over to stock. It now sets the expander up itself, writing the
+    output levels before the directions (the latches start high, which would switch panel power on).
+22. **Check who woke you.** Asleep inside a book with auto-rotate on, the device woke 5 ms later through GPIO2 with
+    no button pressed: the accelerometer was still measuring, and it shares that line. The firmware now stops it
+    during sleep, and goes back to sleep after a wake with no button down and no touch.
+23. **A button can be down when you start.** After a power-off, POWER is still held as the firmware starts. Taking
+    that reading as the idle level turned letting go into a press, which opened the first menu item.
 
 ## Method that worked
 

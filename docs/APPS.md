@@ -33,16 +33,18 @@ Put `.txt` or `.epub` files in a `books` folder at the root of the SD card. UTF-
 (CP1252) files are read too. Long file names and accented letters are fine. If the folder is empty, the firmware
 writes a short `Welcome.txt` that explains the controls.
 
-- The library lists the books, 10 per page.
-- The position in each book is saved in `custom/progress.txt` and restored when you reopen it.
+- The library lists the books, 10 per page. Those you have opened come first, the latest at the top, with how far
+  you are (a percentage and a bar, or "Finished" once the last page has been shown); the rest follow by title.
+- The position in each book is saved in `custom/progress.txt` and restored when you reopen it
+  ("offset<TAB>file name" lines, the book read last at the end; a `+` after the offset = read to the end).
 - Page turns use a fast partial update (~0.6 s). Every `full_every` pages, the whole screen refreshes once
   with a short black flash to clear e-ink ghosting.
 
 **EPUB.** The first time an EPUB is opened, it is converted to plain text (a few seconds; "Preparing this
 book…") and saved in `custom/epub/` as `<file name>.<file size>.txt`; after that it opens at once. Chapters
-come in reading (spine) order, paragraphs and headings keep their breaks, and images, styles and links are
-left out. The library shows each EPUB's own title (`dc:title`), read once and cached in
-`custom/epub/titles.txt`, and is sorted by title. Copy-protected (DRM) EPUBs can't be opened. Replacing a
+come in reading (spine) order. Bold, italics, headings (larger and bold), centred and right-aligned text, block quotes
+and the line breaks of verse are kept; pictures inside the text, other styling and links are left out. The library shows each EPUB's own title (`dc:title`), read once and cached in
+`custom/epub/titles.txt`. Copy-protected (DRM) EPUBs can't be opened. Replacing a
 book with a different file converts it again (the cache is keyed by size); delete `custom/epub/` to clear it.
 
 How it works with no PSRAM in use: the zip's central directory is read from the card entry by entry,
@@ -50,7 +52,19 @@ chapters are inflated through a 32 KB window by the ROM's `tinfl_decompress`, an
 byte as it comes out, so memory use stays near 92 KB whatever the book's size (see `main/epub.inc`). That is more than is free
 with the library open or after Wi-Fi, so the conversion borrows the framebuffer's 208 KB; the e-ink panel keeps
 showing "Preparing this book…" meanwhile. The chapter list is saved beside the text as `<...>.toc`
-("offset<TAB>name" lines); books converted by an older version are converted once more to make it.
+("offset<TAB>name" lines), the styles as `<...>.fmt` and the cover as `<...>.cov`; books converted by an older
+version are converted once more to make them. The text itself comes out the same, so positions and bookmarks still fit.
+
+**Styles** (`main/epub.inc`) are kept out of the text: `.fmt` is a list of 32-bit words, the text offset in the low
+24 bits and the style from there on in the high 8. They come from the tags and from `font-weight`, `font-style` and
+`text-align` in the book's style sheets, for selectors like `p`, `.it`, `p.center` and `.poem p`. The reader finds a
+page's first word with a binary search in the file.
+
+**Covers** (`main/cover.inc`): the picture the EPUB names as its cover (JPEG, baseline or progressive, or PNG) is
+scaled to the screen's width and dithered to the 4 grey levels at conversion. It is decoded by rows in about 50 KB:
+only the brightness, each 8×8 JPEG block turned directly into the size needed. A progressive JPEG's scans are
+collected in a temporary file and added up; its refinement scans are skipped. Interlaced PNGs, CMYK JPEGs and GIFs aren't
+supported.
 
 Free books: Project Gutenberg's EPUB or "Plain Text UTF-8" downloads.
 
@@ -165,7 +179,9 @@ on the computer before pressing POWER.
 ## Sleep
 
 After `sleep_after` seconds without input, the device light-sleeps. With `sleep_screen = 1`, the current
-screen is saved to the card and a "Sleeping" screen is shown. Any button or a touch wakes it, and the saved
+screen is saved to the card and the cover of the book you read last is shown, with its title, how far you are and
+the battery. Without a cover (a `.txt` book, or an EPUB that has none), or with `sleep_screen = 2`, it is a plain
+"Sleeping" screen. Any button or a touch wakes it, and the saved
 screen comes back about a second later. The press or touch that woke it is ignored. The Clock and the
 Dashboard wake on their own timers and keep their own screens.
 
@@ -204,7 +220,7 @@ be set on the device.
 | `full_every` | 8 | reader page turns between full refreshes |
 | `sleep_after` | 60 | seconds without input before sleeping; 0 = never |
 | `off_after` | 60 | minutes without input before powering off (15, 30, 60, 120, 240); 0 = never |
-| `sleep_screen` | 1 | show the "Sleeping" screen (1) or leave the last screen up (0) |
+| `sleep_screen` | 1 | while asleep, show the cover of the book you're reading (1), a plain "Sleeping" screen (2) or the last screen (0) |
 | `light` | 0 | front light brightness, 0–100 (0 = off) |
 | `light_warmth` | 50 | 0 = all cool LEDs, 100 = all warm, 50 = both fully |
 | `read_size` | m | reader text size: `s`, `m`, `l`, `xl` |

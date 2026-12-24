@@ -21,12 +21,12 @@ static const char *const s_units_names[] = { "Fahrenheit (\xC2\xB0" "F, mph)", "
 static const char *const s_units_vals[] = { "f", "c" };
 static const char *const s_sleep_names[] = { "After 1 minute", "After 2 minutes", "After 5 minutes", "After 10 minutes",
                                              "After 15 minutes", "After 30 minutes", "Never" };
+static const char *const s_slscr_names[] = { "The book's cover", "\"Sleeping\"", "The last screen" };
+static const char *const s_slscr_vals[] = { "1", "2", "0" };
 static const char *const s_sleep_vals[] = { "60", "120", "300", "600", "900", "1800", "0" };
 static const char *const s_off_names[] = { "After 15 minutes unused", "After 30 minutes unused", "After 1 hour unused",
                                            "After 2 hours unused", "After 4 hours unused", "Never" };
 static const char *const s_off_vals[] = { "15", "30", "60", "120", "240", "0" };
-static const char *const s_onoff_names[] = { "On", "Off" };
-static const char *const s_onoff_vals[] = { "1", "0" };
 static const char *const s_full_names[] = { "Every 4 pages", "Every 6 pages", "Every 8 pages", "Every 10 pages",
                                             "Every 15 pages", "Every 20 pages" };
 static const char *const s_full_vals[] = { "4", "6", "8", "10", "15", "20" };
@@ -52,7 +52,7 @@ static const opt_t s_opts[] = {
     OPT("units", "Weather units", "c", s_units),
     { "lat", "Weather location", NULL, 0, NULL, NULL },     /* opens the number pad */
     OPT("sleep_after", "Sleep", "60", s_sleep),
-    OPT("sleep_screen", "\"Sleeping\" screen", "1", s_onoff),
+    OPT("sleep_screen", "While asleep, show", "1", s_slscr),
     OPT("off_after", "Power off", "60", s_off),
     OPT("read_size", "Reader: text size", "m", s_rsize),
     OPT("read_margins", "Reader: margins", "normal", s_rmarg),

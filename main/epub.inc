@@ -6,6 +6,10 @@
  * custom/epub/<book name>.<file size>.txt. After that the book opens at once, and progress and bookmarks work
  * the same as for .txt books (they are keyed by the .epub's name and point into the converted text).
  *
+ * Next to the text go: .toc (chapter list), .fmt (bold, italics, headings, centring; see "styles" below) and
+ * .cov (the cover for the sleep screen, cover.inc). The styles are kept out of the text so that positions and
+ * bookmarks made before there were any still fit.
+ *
  * This firmware runs without PSRAM, so nothing is held whole: chapters are inflated through a 32 KB window
  * with the ROM's tinfl, and the HTML is parsed byte by byte as it comes out.
  */
@@ -256,6 +260,125 @@ static void path_join(const char *dir, const char *href, char *out, size_t sz)
     out[o < sz ? o : sz - 1] = 0;
 }
 
+/* ---- styles ----
+ * <book>.fmt is a list of 32-bit words in text order: bits 0-23 = offset in the text, bits 24-31 = the style from
+ * there on. They come from the tags and from the book's style sheets, of which this much is understood:
+ * font-weight, font-style and text-align, for the selectors "tag", ".class", "tag.class" and one of those inside
+ * another ("div.poem p"). Anything else in the sheets is skipped. */
+enum { ST_B = 1, ST_I = 2, ST_H = 0x0C, ST_CENTER = 0x10, ST_RIGHT = 0x20, ST_QUOTE = 0x40, ST_BR = 0x80 };
+#define ST_LEVEL(s)  (((s) & ST_H) >> 2)      /* 0 = text, 1..3 = heading */
+#define CSS_MAX      300
+#define CSS_FILES    8
+#define ST_DEPTH     48
+#define ST_CLASSES   3
+typedef struct { uint32_t tag, cls, atag, acls; uint8_t set, val; } css_rule_t;    /* hashes, 0 = any; a... = the element around it */
+typedef struct { uint32_t tag, cls[ST_CLASSES]; uint8_t before; } st_elem_t;
+typedef struct {
+    int n, depth;
+    char prev; bool comment;
+    char sel[256]; int sl;
+    char dec[80]; int dl;
+    uint8_t set, val;
+    css_rule_t r[CSS_MAX];
+} css_t;
+
+static uint32_t st_hash(const char *s, size_t n)
+{
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < n; i++) h = (h ^ (uint8_t)s[i]) * 16777619u;
+    return h ? h : 1;
+}
+/* one declaration ("text-align: center") -> bits to change and their values */
+static void css_decl(const char *d, uint8_t *set, uint8_t *val)
+{
+    while (isspace((unsigned char)*d)) d++;
+    const char *v = strchr(d, ':');
+    if (!v) return;
+    size_t nl = v - d;
+    while (nl && isspace((unsigned char)d[nl - 1])) nl--;
+    v++;
+    while (isspace((unsigned char)*v)) v++;
+    uint8_t s = 0, b = 0;
+    if (nl == 11 && !strncasecmp(d, "font-weight", 11)) {
+        if (!strncasecmp(v, "bold", 4) || (v[0] >= '6' && v[0] <= '9')) { s = ST_B; b = ST_B; }
+        else if (!strncasecmp(v, "normal", 6) || !strncasecmp(v, "light", 5) || (v[0] >= '1' && v[0] <= '5')) s = ST_B;
+    } else if (nl == 10 && !strncasecmp(d, "font-style", 10)) {
+        if (!strncasecmp(v, "italic", 6) || !strncasecmp(v, "oblique", 7)) { s = ST_I; b = ST_I; }
+        else if (!strncasecmp(v, "normal", 6)) s = ST_I;
+    } else if (nl == 10 && !strncasecmp(d, "text-align", 10)) {
+        if (!strncasecmp(v, "center", 6)) { s = ST_CENTER | ST_RIGHT; b = ST_CENTER; }
+        else if (!strncasecmp(v, "right", 5) || !strncasecmp(v, "end", 3)) { s = ST_CENTER | ST_RIGHT; b = ST_RIGHT; }
+        else if (!strncasecmp(v, "left", 4) || !strncasecmp(v, "justify", 7) || !strncasecmp(v, "start", 5)) s = ST_CENTER | ST_RIGHT;
+    }
+    *set |= s;
+    *val = (uint8_t)((*val & ~s) | b);
+}
+static bool css_simple(const char *s, size_t n, uint32_t *tag, uint32_t *cls)      /* "p", ".x" or "p.x" */
+{
+    char t[16];
+    size_t k = 0;
+    while (k < n && s[k] != '.') { if (k >= sizeof(t) || !isalnum((unsigned char)s[k])) return false; t[k] = tolower((unsigned char)s[k]); k++; }
+    *tag = k ? st_hash(t, k) : 0;
+    *cls = 0;
+    if (k == n) return n > 0;
+    s += k + 1; n -= k + 1;
+    if (!n) return false;
+    for (size_t i = 0; i < n; i++) if (!isalnum((unsigned char)s[i]) && s[i] != '-' && s[i] != '_' && !(s[i] & 0x80)) return false;
+    *cls = st_hash(s, n);
+    return true;
+}
+static void css_commit(css_t *c)
+{
+    c->sel[c->sl] = 0;
+    for (char *s = c->sel, *next; s && c->set; s = next) {
+        next = strchr(s, ',');
+        if (next) *next++ = 0;
+        const char *w[3]; size_t wl[3]; int n = 0;
+        for (const char *p = s; *p && n < 3; ) {
+            while (isspace((unsigned char)*p)) p++;
+            if (!*p) break;
+            w[n] = p;
+            while (*p && !isspace((unsigned char)*p)) p++;
+            wl[n] = p - w[n]; n++;
+        }
+        if (n < 1 || n > 2 || c->n >= CSS_MAX) continue;
+        css_rule_t r = { .set = c->set, .val = c->val };
+        if (!css_simple(w[n - 1], wl[n - 1], &r.tag, &r.cls)) continue;
+        if (n == 2 && !css_simple(w[0], wl[0], &r.atag, &r.acls)) continue;
+        if (n == 2 && r.atag == st_hash("body", 4) && !r.acls) r.atag = 0;       /* everything is inside body */
+        c->r[c->n++] = r;
+    }
+}
+static void css_feed(const uint8_t *p, size_t n, void *u)
+{
+    css_t *c = u;
+    for (size_t i = 0; i < n; i++) {
+        const char ch = (char)p[i], pv = c->prev;
+        c->prev = ch;
+        if (c->comment) { if (pv == '*' && ch == '/') { c->comment = false; c->prev = 0; } continue; }
+        if (pv == '/' && ch == '*') {
+            c->comment = true; c->prev = 0;
+            if (!c->depth && c->sl) c->sl--; else if (c->depth && c->dl) c->dl--;     /* take back the '/' */
+            continue;
+        }
+        const bool at = c->sl && c->sel[0] == '@';                     /* @media, @font-face...: skipped whole */
+        if (ch == '{') { c->depth++; c->dl = 0; if (c->depth == 1) c->set = c->val = 0; }
+        else if (ch == '}' || (ch == ';' && c->depth == 1)) {
+            if (c->depth == 1 && !at) { c->dec[c->dl] = 0; css_decl(c->dec, &c->set, &c->val); }
+            c->dl = 0;
+            if (ch == '}') {
+                if (c->depth == 1 && !at) css_commit(c);
+                if (c->depth) c->depth--;
+                if (!c->depth) c->sl = 0;
+            }
+        } else if (!c->depth) {
+            if (ch == ';') c->sl = 0;                                  /* @import ...; */
+            else if (c->sl < (int)sizeof(c->sel) - 1 && (c->sl || !isspace((unsigned char)ch))) c->sel[c->sl++] = ch;
+        } else if (c->dl < (int)sizeof(c->dec) - 1) c->dec[c->dl++] = ch;
+    }
+}
+static void css_reset(css_t *c) { c->depth = 0; c->prev = 0; c->comment = false; c->sl = c->dl = 0; }
+
 /* ---- conversion state ---- */
 #define EP_LAB      64                       /* longest chapter label kept */
 #define EP_LAB_POOL 8192
@@ -284,6 +407,16 @@ typedef struct {
     char href[EP_PATH_MAX];
     int chap; bool in_head;                  /* the chapter being converted; capturing its first h1-h3 */
     int32_t chap_at[EP_SPINE_MAX];           /* text offset where each chapter starts; -1 = it had no text */
+    /* styles */
+    css_t *css; bool in_css;
+    char css_path[CSS_FILES][EP_PATH_MAX]; ep_loc_t css_loc[CSS_FILES]; int ncss;
+    st_elem_t st[ST_DEPTH]; int nst, st_over;
+    uint8_t cur_st, last_st;                 /* in force now; last written to the .fmt file */
+    bool br, tight;                          /* the coming line, or this one, follows a <br>, not a new paragraph */
+    FILE *fmt; int nfmt;
+    /* cover picture */
+    char cover_id[96], cover[EP_PATH_MAX]; ep_loc_t cover_loc; int cover_rank;
+    FILE *img; bool img_err;
 } ep_t;
 
 static void ep_find_meta(const char *name, const ep_loc_t *loc, void *u)
@@ -302,6 +435,8 @@ static void ep_find_spine(const char *name, const ep_loc_t *loc, void *u)
         if (!e->spine_loc[i].found && !strcmp(name, e->pool + e->spine_path[i])) e->spine_loc[i] = *loc;
     if (e->ncx[0] && !strcmp(name, e->ncx)) e->ncx_loc = *loc;
     if (e->nav[0] && !strcmp(name, e->nav)) e->nav_loc = *loc;
+    if (e->cover[0] && !strcmp(name, e->cover)) e->cover_loc = *loc;
+    for (int i = 0; i < e->ncss; i++) if (!strcmp(name, e->css_path[i])) e->css_loc[i] = *loc;
 }
 
 /* collects small files (container.xml, encryption.xml) into t->tag-sized text, via the tokenizer */
@@ -341,11 +476,22 @@ static void ep_on_tag_opf(xtok_t *t, const char *tag)
     if (!strcmp(n, "title")) { e->in_title = !close && !e->title_len; return; }
     if (close) return;
     char id[96], href[EP_PATH_MAX], type[64], path[EP_PATH_MAX];
+    if (!strcmp(n, "meta")) {                              /* EPUB 2: <meta name="cover" content="the picture's id"/> */
+        if (tag_attr(tag, "name", id, sizeof(id)) && !strcmp(id, "cover")) tag_attr(tag, "content", e->cover_id, sizeof(e->cover_id));
+        return;
+    }
     if (!strcmp(n, "item")) {
         if (!tag_attr(tag, "id", id, sizeof(id)) || !tag_attr(tag, "href", href, sizeof(href))) return;
         if (!tag_attr(tag, "media-type", type, sizeof(type))) return;
         char props[64];
         if (strstr(type, "ncx")) { path_join(e->opf_dir, href, e->ncx, sizeof(e->ncx)); return; }
+        if (!strcmp(type, "text/css")) { if (e->ncss < CSS_FILES) path_join(e->opf_dir, href, e->css_path[e->ncss++], EP_PATH_MAX); return; }
+        if (!strcmp(type, "image/jpeg") || !strcmp(type, "image/jpg") || !strcmp(type, "image/png")) {
+            const bool prop = tag_attr(tag, "properties", props, sizeof(props)) && strstr(props, "cover-image");
+            const int rank = prop ? 3 : e->cover_id[0] && !strcmp(id, e->cover_id) ? 2 : strcasestr(id, "cover") || strcasestr(href, "cover") ? 1 : 0;
+            if (rank > e->cover_rank) { e->cover_rank = rank; path_join(e->opf_dir, href, e->cover, sizeof(e->cover)); }
+            return;
+        }
         if (!strstr(type, "html")) return;
         path_join(e->opf_dir, href, path, sizeof(path));
         if (tag_attr(tag, "properties", props, sizeof(props)) && strstr(props, "nav")) strlcpy(e->nav, path, sizeof(e->nav));
@@ -437,20 +583,87 @@ static inline void ep_putc(ep_t *e, char c)
 }
 static void ep_put(ep_t *e, const char *s, int n)
 {
+    if (e->pend_nl || !e->written) { e->tight = e->br; e->br = false; }
     if (e->written) {
         if (e->pend_nl) { for (int i = 0; i < e->pend_nl; i++) ep_putc(e, '\n'); e->written += e->pend_nl; e->line_start = true; }
         else if (e->pend_space && !e->line_start) { ep_putc(e, ' '); e->written++; }
     }
     e->pend_nl = 0; e->pend_space = false;
+    const uint8_t st = e->cur_st | (e->tight ? ST_BR : 0);
+    if (st != e->last_st && e->fmt && e->written < 0x1000000) {
+        const uint32_t w = (uint32_t)e->written | (uint32_t)st << 24;
+        if (fwrite(&w, 4, 1, e->fmt) != 1) e->oerr = true;
+        e->last_st = st; e->nfmt++;
+    }
     for (size_t k = 0; k < (size_t)n; k++) ep_putc(e, s[k]);
     e->written += n;
     e->line_start = false;
 }
-static void ep_break(ep_t *e, int n) { if (n > e->pend_nl) e->pend_nl = n; e->pend_space = false; }
+static void ep_break(ep_t *e, int n) { if (n > e->pend_nl) e->pend_nl = n; e->pend_space = false; e->br = false; }
+
+/* the style inside a tag that opens now: what surrounds it, then the tag's own meaning, then the style sheets
+ * (classes after plain tags), then its style="" */
+static bool st_inside(const ep_t *e, const css_rule_t *r)
+{
+    if (!r->atag && !r->acls) return true;
+    for (int i = 0; i < e->nst; i++) {
+        const st_elem_t *s = &e->st[i];
+        if (r->atag && r->atag != s->tag) continue;
+        if (!r->acls) return true;
+        for (int k = 0; k < ST_CLASSES; k++) if (s->cls[k] == r->acls) return true;
+    }
+    return false;
+}
+static void st_open(ep_t *e, const char *n, const char *tag, bool block)
+{
+    if (e->nst >= ST_DEPTH) { e->st_over++; return; }
+    st_elem_t el = { .tag = st_hash(n, strlen(n)), .before = e->cur_st };
+    char v[160];
+    if (tag_attr(tag, "class", v, sizeof(v))) {
+        int k = 0;
+        for (const char *p = v; *p && k < ST_CLASSES; ) {
+            while (isspace((unsigned char)*p)) p++;
+            const char *q = p;
+            while (*q && !isspace((unsigned char)*q)) q++;
+            if (q > p) el.cls[k++] = st_hash(p, q - p);
+            p = q;
+        }
+    }
+    uint8_t set = 0, val = 0;
+    if (!strcmp(n, "b") || !strcmp(n, "strong") || !strcmp(n, "th")) set = val = ST_B;
+    else if (!strcmp(n, "i") || !strcmp(n, "em") || !strcmp(n, "cite") || !strcmp(n, "dfn") || !strcmp(n, "var")) set = val = ST_I;
+    else if (!strcmp(n, "center")) { set = ST_CENTER | ST_RIGHT; val = ST_CENTER; }
+    for (int pass = 0; pass < 2 && e->css; pass++)
+        for (int i = 0; i < e->css->n; i++) {
+            const css_rule_t *r = &e->css->r[i];
+            if ((r->cls != 0) != (pass == 1) || (r->tag && r->tag != el.tag)) continue;
+            if (r->cls && r->cls != el.cls[0] && r->cls != el.cls[1] && r->cls != el.cls[2]) continue;
+            if (!st_inside(e, r)) continue;
+            set |= r->set; val = (uint8_t)((val & ~r->set) | r->val);
+        }
+    if (tag_attr(tag, "align", v, sizeof(v))) { char d[40]; snprintf(d, sizeof(d), "text-align:%.20s", v); css_decl(d, &set, &val); }
+    if (tag_attr(tag, "style", v, sizeof(v)))
+        for (char *d = v, *next; d; d = next) { next = strchr(d, ';'); if (next) *next++ = 0; css_decl(d, &set, &val); }
+    if (!block) set &= ~(ST_CENTER | ST_RIGHT);                /* only a block can be aligned */
+    uint8_t st = (uint8_t)((e->cur_st & ~set) | (val & set));
+    if (!strcmp(n, "blockquote")) st |= ST_QUOTE;
+    if (n[0] == 'h' && n[1] >= '1' && n[1] <= '6' && !n[2])    /* headings are always bold here, whatever the book says */
+        st = (uint8_t)((st & ~ST_H) | ST_B | (n[1] >= '3' ? 3 : n[1] - '0') << 2);
+    e->st[e->nst++] = el;
+    e->cur_st = st;
+}
+static void st_close(ep_t *e, const char *n)
+{
+    if (e->st_over) { e->st_over--; return; }
+    const uint32_t h = st_hash(n, strlen(n));
+    for (int i = e->nst - 1; i >= 0; i--)
+        if (e->st[i].tag == h) { e->cur_st = e->st[i].before; e->nst = i; return; }      /* closes any left open inside it */
+}
 
 static void ep_on_text_html(xtok_t *t, const char *s, int n)
 {
     ep_t *e = t->u;
+    if (e->in_css) { css_feed((const uint8_t *)s, n, e->css); return; }
     if (e->skip[0]) return;
     if (e->in_head) lab_text(e, s, n);
     for (int i = 0; i < n; i++) {
@@ -479,11 +692,22 @@ static void ep_on_tag_html(xtok_t *t, const char *tag)
     const bool close = tag_name(tag, n, sizeof(n));
     const size_t tl = strlen(tag);
     const bool selfclose = tl && tag[tl - 1] == '/';
+    if (!strcmp(n, "style") && e->css) { e->in_css = !close && !selfclose; if (e->in_css) css_reset(e->css); }   /* in the head: read it, print nothing */
     if (e->skip[0]) { if (close && !strcmp(n, e->skip)) e->skip[0] = 0; return; }
     static const char *const skip[] = { "head", "script", "style", "svg", "title" };
     if (!close && !selfclose)
         for (size_t i = 0; i < sizeof(skip) / sizeof(skip[0]); i++) if (!strcmp(n, skip[i])) { strlcpy(e->skip, n, sizeof(e->skip)); return; }
-    if (n[0] == 'h' && n[1] >= '1' && n[1] <= '6' && !n[2]) {
+    static const char *const block[] = { "p", "div", "br", "li", "dd", "dt", "tr", "blockquote", "section", "article",
+                                         "figure", "figcaption", "table", "ul", "ol", "pre", "aside", "header", "footer",
+                                         "body", "nav", "dl" };
+    static const char *const empty[] = { "br", "hr", "img", "meta", "link", "input", "col", "wbr" };     /* never closed */
+    const bool head = n[0] == 'h' && n[1] >= '1' && n[1] <= '6' && !n[2];
+    bool blk = false, none = selfclose;
+    for (size_t i = 0; i < sizeof(block) / sizeof(block[0]) && !blk; i++) blk = !strcmp(n, block[i]);
+    for (size_t i = 0; i < sizeof(empty) / sizeof(empty[0]) && !none; i++) none = !strcmp(n, empty[i]);
+    if (close) st_close(e, n);
+    else if (!none) st_open(e, n, tag, blk || head || !strcmp(n, "center") || !strcmp(n, "td") || !strcmp(n, "th"));
+    if (head) {
         ep_break(e, 2);
         if (n[1] <= '3') {                                 /* a chapter's first heading labels it if the contents didn't */
             if (!close && !e->lab_off[e->chap] && !e->in_head) { e->in_head = true; e->cur_len = 0; e->cur[0] = 0; }
@@ -492,18 +716,22 @@ static void ep_on_tag_html(xtok_t *t, const char *tag)
         return;
     }
     if (!strcmp(n, "hr")) { ep_break(e, 2); return; }
-    static const char *const block[] = { "p", "div", "br", "li", "dd", "dt", "tr", "blockquote", "section", "article",
-                                         "figure", "figcaption", "table", "ul", "ol", "pre", "aside", "header", "footer",
-                                         "body", "nav", "dl" };
-    for (size_t i = 0; i < sizeof(block) / sizeof(block[0]); i++) if (!strcmp(n, block[i])) { ep_break(e, 1); return; }
+    if (blk) {
+        const bool line = !strcmp(n, "br") && !e->pend_nl;     /* a line break inside a paragraph, as in verse */
+        ep_break(e, 1);
+        e->br = line;
+    }
 }
+static void ep_img_out(const uint8_t *p, size_t n, void *u) { ep_t *e = u; if (fwrite(p, 1, n, e->img) != n) e->img_err = true; }
 
 /* ---- the whole conversion ---- */
 /* Converts src to text in dst_tmp; or, with dst_tmp NULL, only reads the book's title into title.
  * Needs about 92 KB plus file buffers, more than is left once Books' lists are loaded or Wi-Fi has run, so it
  * borrows the framebuffer's 208 KB: the caller must redraw the whole screen afterwards, and check s_fatal first. */
+#define EP_TMP(x) EPUB_DIR "/convert." x
 static const char *epub_convert(const char *src, const char *dst_tmp, const char *toc_tmp, char *title, size_t title_sz)
 {
+    bool cover = false;
     static ep_t *e;                                    /* ~17 KB, kept off the task stack */
     static xtok_t *t;
     const char *err = NULL;
@@ -558,8 +786,16 @@ static const char *epub_convert(const char *src, const char *dst_tmp, const char
         e->in_lab = false;
     }
 
+    /* the style sheets (without them, or without room for them, only the tags count) */
+    e->css = calloc(1, sizeof(css_t));
+    for (int i = 0; e->css && i < e->ncss; i++) {
+        css_reset(e->css);
+        if (e->css_loc[i].found) zip_stream(&e->z, &e->css_loc[i], css_feed, e->css);
+    }
+
     /* chapters -> text */
     mkdir(EPUB_DIR, 0775);
+    if (!(e->fmt = fopen(EP_TMP("fmt"), "wb"))) { err = "can't write to the SD card"; goto done; }
     e->out = fopen(dst_tmp, "w");
     if (!e->out) { err = "can't write to the SD card"; goto done; }
     if (!(e->ob = malloc(EP_OB))) goto no_mem;
@@ -570,17 +806,22 @@ static const char *epub_convert(const char *src, const char *dst_tmp, const char
         e->chap = i; e->in_head = false;
         const long start = e->written;
         *t = (xtok_t){ .on_tag = ep_on_tag_html, .on_text = ep_on_text_html, .u = e };
-        e->skip[0] = 0;
+        e->skip[0] = 0; e->in_css = false;
+        e->nst = e->st_over = 0; e->cur_st = 0; e->br = e->tight = false;
         ep_break(e, 2);                                /* chapters start on a new paragraph, after a gap */
         if (!zip_stream(&e->z, &e->spine_loc[i], ep_feed, t)) missing++;
         e->in_head = false;
         if (e->written > start) e->chap_at[i] = (int32_t)start;
+        hw_wdt_feed();
         vTaskDelay(1);
     }
     ep_putc(e, '\n');
     ep_flush(e);
     if (fclose(e->out) || e->oerr) err = "can't write to the SD card";
     e->out = NULL;
+    if (fclose(e->fmt) || e->oerr) err = "can't write to the SD card";
+    e->fmt = NULL;
+    ESP_LOGI(TAG, "epub: %d style changes (%d style sheets, %d rules)", e->nfmt, e->ncss, e->css ? e->css->n : 0);
     ESP_LOGI(TAG, "epub: %d chapters (%d unreadable), %ld bytes of text", e->nspine, missing, e->written);
     if (!err && e->written < 2) err = "no text found";
     if (!err && toc_tmp) {                             /* "offset<TAB>label" lines; an empty file = no chapter list */
@@ -592,6 +833,13 @@ static const char *epub_convert(const char *src, const char *dst_tmp, const char
         if (tf && fclose(tf)) err = "can't write to the SD card";
         ESP_LOGI(TAG, "epub: %d chapters listed (contents: %s)", nt, e->ncx_loc.found ? "NCX" : e->nav_loc.found ? "nav" : "none, headings only");
     }
+    /* the cover: copied out of the zip now, turned into a screen picture below, once this memory is free again */
+    if (!err && e->cover_loc.found && (e->img = fopen(EP_TMP("img"), "wb"))) {
+        cover = zip_stream(&e->z, &e->cover_loc, ep_img_out, e);
+        if (fclose(e->img) || e->img_err) cover = false;
+        e->img = NULL;
+    }
+    ESP_LOGI(TAG, "epub: cover: %s%s", e->cover[0] ? e->cover : "none listed", e->cover[0] && !cover ? " (can't be read)" : "");
     if (0) {
 no_mem:
         err = "not enough memory";
@@ -601,10 +849,15 @@ no_mem:
 done:
     if (e) {
         if (e->out) fclose(e->out);
+        if (e->fmt) fclose(e->fmt);
         if (e->z.f) fclose(e->z.f);
-        free(e->z.in); free(e->z.dict); free(e->z.d); free(e->pool); free(e->ob); free(e->lab);
+        free(e->z.in); free(e->z.dict); free(e->z.d); free(e->pool); free(e->ob); free(e->lab); free(e->css);
     }
     free(e); free(t);
+    if (dst_tmp) {
+        if (!cover || cover_make(EP_TMP("img"), EP_TMP("cov"), EP_TMP("dct"))) unlink(EP_TMP("cov"));
+        unlink(EP_TMP("img"));
+    }
     if (err && dst_tmp) unlink(dst_tmp);
     if (s_fatal == ESP_OK) s_fatal = fb_take();
     ESP_LOGI(TAG, "epub: heap after: %u KB free, largest block %u KB", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
@@ -615,13 +868,14 @@ done:
 /* The title stored in the EPUB, cached in custom/epub/titles.txt as "<name>.<size>\t<title>" lines.
  * Fills t (and returns true) if the book has one. */
 #define EP_TITLES EPUB_DIR "/titles.txt"
-static bool epub_title(const char *name, char *t, size_t sz)
+static bool epub_title_known(const char *name, char *t, size_t sz, bool *known, char *key, size_t key_sz)   /* only looks in the cache */
 {
-    char src[sizeof(BOOKS_DIR) + BOOK_NAME_MAX + 2], key[BOOK_NAME_MAX + 16], line[BOOK_NAME_MAX * 2 + 24];
+    char src[sizeof(BOOKS_DIR) + BOOK_NAME_MAX + 2], line[BOOK_NAME_MAX * 2 + 24];
+    *known = false;
     snprintf(src, sizeof(src), "%s/%s", BOOKS_DIR, name);
     struct stat st;
     if (stat(src, &st)) return false;
-    snprintf(key, sizeof(key), "%s.%ld", name, (long)st.st_size);
+    snprintf(key, key_sz, "%s.%ld", name, (long)st.st_size);
     const size_t kl = strlen(key);
     FILE *f = fopen(EP_TITLES, "r");
     if (f) {
@@ -630,10 +884,21 @@ static bool epub_title(const char *name, char *t, size_t sz)
                 fclose(f);
                 line[strcspn(line, "\r\n")] = 0;
                 strlcpy(t, line + kl + 1, sz);
+                *known = true;
                 return t[0] != 0;
             }
         fclose(f);
     }
+    return false;
+}
+static bool epub_title(const char *name, char *t, size_t sz)
+{
+    char src[sizeof(BOOKS_DIR) + BOOK_NAME_MAX + 2], key[BOOK_NAME_MAX + 16] = "";
+    bool known;
+    if (epub_title_known(name, t, sz, &known, key, sizeof(key))) return true;
+    if (known || !key[0]) return false;                    /* has none, or no such book */
+    snprintf(src, sizeof(src), "%s/%s", BOOKS_DIR, name);
+    FILE *f;
     char title[BOOK_NAME_MAX] = "";
     const char *err = epub_convert(src, NULL, NULL, title, sizeof(title));
     ESP_LOGI(TAG, "epub title: %s -> %s", name, err ? err : title);
@@ -644,12 +909,22 @@ static bool epub_title(const char *name, char *t, size_t sz)
     return t[0] != 0;
 }
 
-/* the chapter list next to a converted book: <name>.<size>.toc */
-static void epub_toc_path(const char *txt, char *toc, size_t sz)
+/* a file next to a converted book, <name>.<size>.txt: ext is ".toc", ".fmt" or ".cov" */
+static void epub_side_path(const char *txt, const char *ext, char *out, size_t sz)
 {
-    strlcpy(toc, txt, sz);
-    char *dot = strrchr(toc, '.');
-    if (dot && (size_t)(dot - toc) + 5 <= sz) strcpy(dot, ".toc");
+    strlcpy(out, txt, sz);
+    char *dot = strrchr(out, '.');
+    if (dot && (size_t)(dot - out) + 5 <= sz) strcpy(dot, ext);
+}
+/* where the text version of books/<name> is, or will be; false if there is no such book */
+static bool epub_text_path(const char *name, char *out, size_t sz)
+{
+    char src[sizeof(BOOKS_DIR) + BOOK_NAME_MAX + 2];
+    snprintf(src, sizeof(src), "%s/%s", BOOKS_DIR, name);
+    struct stat st;
+    if (stat(src, &st)) return false;
+    snprintf(out, sz, "%s/%s.%ld.txt", EPUB_DIR, name, (long)st.st_size);
+    return true;
 }
 /* Makes sure the text version of books/<name> exists; puts its path in out. False (after telling the
  * reader why) if it can't be made. */
@@ -657,13 +932,14 @@ static bool epub_prepare(const char *name, char *out, size_t sz)
 {
     char src[sizeof(BOOKS_DIR) + BOOK_NAME_MAX + 2];
     snprintf(src, sizeof(src), "%s/%s", BOOKS_DIR, name);
-    struct stat st;
-    if (stat(src, &st)) return false;
-    snprintf(out, sz, "%s/%s.%ld.txt", EPUB_DIR, name, (long)st.st_size);
-    char toc[300];
-    epub_toc_path(out, toc, sizeof(toc));
+    if (!epub_text_path(name, out, sz)) return false;
+    char toc[300], fmt[300], cov[300];
+    epub_side_path(out, ".toc", toc, sizeof(toc));
+    epub_side_path(out, ".fmt", fmt, sizeof(fmt));
+    epub_side_path(out, ".cov", cov, sizeof(cov));
     struct stat ct;
-    if (!stat(out, &ct) && ct.st_size > 0 && !stat(toc, &ct)) return true;   /* books converted before v0.3 have no .toc yet */
+    /* books converted before v0.3 have no .toc yet, before v0.4 no .fmt; converting again gives the same text */
+    if (!stat(out, &ct) && ct.st_size > 0 && !stat(toc, &ct) && !stat(fmt, &ct)) return true;
 
     char t[BOOK_NAME_MAX];
     if (!epub_title(name, t, sizeof(t))) { strlcpy(t, name, sizeof(t)); t[strlen(t) - 5] = 0; }
@@ -677,9 +953,12 @@ static bool epub_prepare(const char *name, char *out, size_t sz)
     const int64_t t0 = esp_timer_get_time();
     const char *err = epub_convert(src, tmp, ttmp, NULL, 0);
     ESP_LOGI(TAG, "epub: %s converted in %lld ms: %s", name, (esp_timer_get_time() - t0) / 1000, err ? err : "OK");
+    unlink(fmt);                                           /* moved in last: with it in place the set is complete */
+    if (!err) { unlink(cov); rename(EP_TMP("cov"), cov); }     /* not every book has one */
     if (!err) { unlink(out); if (rename(tmp, out)) err = "can't write to the SD card"; }
     if (!err) { unlink(toc); if (rename(ttmp, toc)) err = "can't write to the SD card"; }
-    if (err) { unlink(tmp); unlink(ttmp); }
+    if (!err && rename(EP_TMP("fmt"), fmt)) err = "can't write to the SD card";
+    if (err) { unlink(tmp); unlink(ttmp); unlink(EP_TMP("fmt")); unlink(EP_TMP("cov")); }
     if (s_fatal != ESP_OK) return false;
     if (!err) return true;
     char l2[96];

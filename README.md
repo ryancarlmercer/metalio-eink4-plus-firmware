@@ -22,9 +22,10 @@ including the dead ends, so the next person doesn't repeat them.
 | Self-copy to SD so stock always offers to switch back | working |
 | Touch (FT6336U) incl. the three printed keys below the screen | working |
 | Lato anti-aliased fonts, battery gauge, real-time clock | working |
-| Light sleep with button and touch wake, "Sleeping" screen | working |
+| Light sleep with button and touch wake, book cover or "Sleeping" screen | working |
 | Power off, auto power-off when unused, battery details and use per day | working |
 | Books: plain text and EPUB, with saved positions, text size, margins, go to, bookmarks, chapter list, landscape and auto-rotate | working |
+| EPUB formatting (bold, italics, headings, centring), covers on the sleep screen, library by last read | working |
 | Free books: Project Gutenberg (popular, newest, random, categories, search) | working |
 | Free books: your own OPDS catalogue (Calibre and others) | written, not tried with a real server |
 | Front light (brightness and warmth) | working |

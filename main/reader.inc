@@ -4,7 +4,8 @@
  *
  * Text is UTF-8 (or Windows-1252), word-wrapped in Lato. Pages are laid out on the fly from a byte offset, so
  * books of any size work and nothing is pre-processed. The reading position of each book is kept in
- * /custom/progress.txt on the card.
+ * /custom/progress.txt on the card; its last line is the book read last, which is how the library is ordered.
+ * EPUBs also have bold, italics, headings, centring and quotes (the .fmt file, see epub.inc).
  *
  * Reader keys: VOL- or a tap on the right two thirds / swipe left / the NEXT key = next page; VOL+, a tap on the
  * left third, swipe right or PREV = previous page; POWER or a tap at the top of the page = the reader menu
@@ -17,7 +18,15 @@
 #define RD_Y0         44
 #define RD_Y1         (VH - 78)            /* last baseline must fit above this */
 #define RD_MENU_Y     110                  /* a tap above this opens the reader menu */
-static const font_t *s_rfont = &font_body;
+/* the text sizes (small to extra large, then one more for headings): line height and faces */
+static const struct { int line; const font_t *r, *b, *i, *bi; } s_faces[] = {
+    { 36, &font_small,  &font_b24, &font_i24, &font_bi24 },
+    { 44, &font_body,   &font_b31, &font_i31, &font_bi31 },
+    { 54, &font_read_l, &font_b38, &font_i38, &font_bi38 },
+    { 64, &font_title,  &font_b46, &font_i46, &font_bi46 },
+    { 76, &font_b56,    &font_b56, &font_b56, &font_b56 },
+};
+static int s_rsize = 1;                                 /* index of the text's size */
 static int s_rline = 44, s_rgap = 10, s_rx0 = 34, s_rx1 = SCR_W - 34;
 #define RD_X0         s_rx0
 #define RD_X1         s_rx1
@@ -26,10 +35,8 @@ static int s_rline = 44, s_rgap = 10, s_rx0 = 34, s_rx1 = SCR_W - 34;
 static void rd_style(void)
 {
     const char *z = cfg_get("read_size", "m"), *m = cfg_get("read_margins", "normal");
-    if (!strcmp(z, "s")) { s_rfont = &font_small; s_rline = 36; }
-    else if (!strcmp(z, "l")) { s_rfont = &font_read_l; s_rline = 54; }
-    else if (!strcmp(z, "xl")) { s_rfont = &font_title; s_rline = 64; }
-    else { s_rfont = &font_body; s_rline = 44; }
+    s_rsize = !strcmp(z, "s") ? 0 : !strcmp(z, "l") ? 2 : !strcmp(z, "xl") ? 3 : 1;
+    s_rline = s_faces[s_rsize].line;
     s_rgap = s_rline / 4;
     const int mx = !strcmp(m, "narrow") ? 18 : !strcmp(m, "wide") ? 72 : 34;
     s_rx0 = mx; s_rx1 = VW - mx;
@@ -88,6 +95,7 @@ static const char s_welcome[] =
     "\xE2\x80\x9CYou want to tell me, and I have no objection to hearing it.\xE2\x80\x9D\n\n"
     "This was invitation enough.\n";
 
+#include "cover.inc"
 #include "epub.inc"
 
 /* books are sorted by shown title: each entry of the sort is a title followed by its file name */
@@ -106,7 +114,7 @@ static void book_title(const char *name, char *t, size_t sz)
     char *dot = strrchr(t, '.');
     if (dot && (!strcasecmp(dot, ".txt") || !strcasecmp(dot, ".epub"))) *dot = 0;
 }
-static int books_scan(void)
+static int books_scan_az(void)
 {
     s_nbooks = 0;
     free(s_titles); s_titles = NULL;               /* book_title() falls back to file names while scanning */
@@ -148,8 +156,75 @@ static int books_scan(void)
     return s_nbooks;
 }
 
-/* ---- reading positions: lines "offset<TAB>file name" ---- */
+/* ---- reading positions: lines "offset<TAB>file name", the book read last at the end; "offset+" = read to the end ---- */
 #define PROGRESS_PATH CUSTOM_DIR "/progress.txt"
+#define PCT_NEW  -1                                       /* never opened */
+#define PCT_DONE 101
+static int8_t s_bpct[BOOKS_MAX];                       /* how far each book has been read, same order as s_books */
+static void book_front(int i)                           /* moves a book to the top of the library */
+{
+    char t[BOOK_NAME_MAX];
+    if (i <= 0) return;
+    memcpy(t, s_books[i], BOOK_NAME_MAX); memmove(s_books[1], s_books[0], (size_t)i * BOOK_NAME_MAX); memcpy(s_books[0], t, BOOK_NAME_MAX);
+    if (s_titles) { memcpy(t, s_titles[i], BOOK_NAME_MAX); memmove(s_titles[1], s_titles[0], (size_t)i * BOOK_NAME_MAX); memcpy(s_titles[0], t, BOOK_NAME_MAX); }
+    const int8_t p = s_bpct[i];
+    memmove(s_bpct + 1, s_bpct, (size_t)i);
+    s_bpct[0] = p;
+}
+static int book_pct(const char *name, long off, bool done)
+{
+    if (done) return PCT_DONE;
+    char path[300];
+    struct stat st;
+    if (is_epub(name)) { if (!epub_text_path(name, path, sizeof(path))) return 0; }
+    else snprintf(path, sizeof(path), "%s/%s", BOOKS_DIR, name);
+    if (stat(path, &st) || st.st_size <= 0) return 0;
+    const int p = (int)((int64_t)off * 100 / st.st_size);
+    return p < 0 ? 0 : p > 99 ? 99 : p;
+}
+/* one line of progress.txt -> the name (in line) and the offset; NULL if it isn't one */
+static char *progress_line(char *line, long *off, bool *done)
+{
+    char *tab = strchr(line, '\t');
+    if (!tab) return NULL;
+    tab[strcspn(tab, "\r\n")] = 0;
+    *off = atol(line);
+    *done = tab > line && tab[-1] == '+';
+    return tab + 1;
+}
+/* after the alphabetical sort: books that have been opened come first, the latest at the top */
+static void books_by_recent(void)
+{
+    memset(s_bpct, PCT_NEW, sizeof(s_bpct));
+    FILE *f = fopen(PROGRESS_PATH, "r");
+    if (!f) return;
+    char line[BOOK_NAME_MAX + 24];
+    while (fgets(line, sizeof(line), f)) {
+        long off; bool done;
+        const char *nm = progress_line(line, &off, &done);
+        for (int i = 0; nm && i < s_nbooks; i++)
+            if (!strcmp(s_books[i], nm)) { s_bpct[i] = (int8_t)book_pct(nm, off, done); book_front(i); break; }
+    }
+    fclose(f);
+}
+/* the book read last, if it is still on the card */
+static bool progress_last(char *name, size_t sz, long *off, bool *done)
+{
+    FILE *f = fopen(PROGRESS_PATH, "r");
+    if (!f) return false;
+    char line[BOOK_NAME_MAX + 24];
+    name[0] = 0;
+    while (fgets(line, sizeof(line), f)) {
+        long o; bool d;
+        const char *nm = progress_line(line, &o, &d);
+        if (nm) { strlcpy(name, nm, sz); *off = o; *done = d; }
+    }
+    fclose(f);
+    char path[300];
+    struct stat st;
+    snprintf(path, sizeof(path), "%s/%s", BOOKS_DIR, name);
+    return name[0] && !stat(path, &st);
+}
 static long progress_get(const char *name)
 {
     FILE *f = fopen(PROGRESS_PATH, "r");
@@ -165,7 +240,7 @@ static long progress_get(const char *name)
     fclose(f);
     return off;
 }
-static void progress_set(const char *name, long off)
+static void progress_set(const char *name, long off, bool done)
 {
     FILE *in = fopen(PROGRESS_PATH, "r"), *out = fopen(PROGRESS_PATH ".tmp", "w");
     if (!out) { if (in) fclose(in); return; }
@@ -178,7 +253,7 @@ static void progress_set(const char *name, long off)
         nm[strcspn(nm, "\r\n")] = 0;
         if (strcmp(nm, name)) fputs(line, out);
     }
-    fprintf(out, "%ld\t%s\n", off, name);
+    fprintf(out, "%ld%s\t%s\n", off, done ? "+" : "", name);
     if (in) fclose(in);
     fclose(out);
     unlink(PROGRESS_PATH);
@@ -191,8 +266,46 @@ static char s_toc[300];                              /* the open book's chapter 
 static long s_bsize;
 static char *s_rbuf;
 
+/* ---- styles of the page being laid out (see "styles" in epub.inc) ---- */
+#define FM_MAX 700
+static FILE *s_ff;                                     /* the open book's .fmt file, or NULL */
+static long s_fn;                                      /* its length in words */
+static uint32_t *s_fm;                                 /* the words that matter for this page */
+static int s_fmn, s_fmk;
+static void fm_load(long off)                          /* from the last change at or before off */
+{
+    s_fmn = s_fmk = 0;
+    if (!s_ff || !s_fm || !s_fn) return;
+    long lo = 0, hi = s_fn;                            /* the first change after off is in lo..hi */
+    while (lo < hi) {
+        const long m = (lo + hi) / 2;
+        uint32_t w;
+        if (fseek(s_ff, m * 4, SEEK_SET) || fread(&w, 4, 1, s_ff) != 1) return;
+        if ((long)(w & 0xFFFFFF) <= off) lo = m + 1; else hi = m;
+    }
+    if (lo > 0) lo--;
+    if (fseek(s_ff, lo * 4, SEEK_SET)) return;
+    s_fmn = (int)fread(s_fm, 4, FM_MAX, s_ff);
+}
+static uint8_t fm_at(long pos)                         /* the style at a text offset; quick when asked in order */
+{
+    if (!s_fmn) return 0;
+    while (s_fmk > 0 && (long)(s_fm[s_fmk] & 0xFFFFFF) > pos) s_fmk--;
+    while (s_fmk + 1 < s_fmn && (long)(s_fm[s_fmk + 1] & 0xFFFFFF) <= pos) s_fmk++;
+    return (long)(s_fm[s_fmk] & 0xFFFFFF) <= pos ? (uint8_t)(s_fm[s_fmk] >> 24) : 0;
+}
+static int rd_size(uint8_t st) { const int l = ST_LEVEL(st), z = s_rsize + (l == 1 ? 2 : l == 2 ? 1 : 0); return z > 4 ? 4 : z; }
+static const font_t *rd_font(uint8_t st)
+{
+    const int z = rd_size(st);
+    return st & ST_B ? (st & ST_I ? s_faces[z].bi : s_faces[z].b) : st & ST_I ? s_faces[z].i : s_faces[z].r;
+}
+static bool rd_space(char c) { return c == ' ' || c == '\t'; }
+static bool rd_eol(char c) { return c == '\n' || c == '\r'; }
+
 /* Lays out one page starting at byte offset off; draws it if draw is set. Returns the offset of the first
- * byte that didn't fit (== s_bsize at the end of the book). */
+ * byte that didn't fit (== s_bsize at the end of the book). Each line is measured first, then drawn, because a
+ * centred one needs its width; its style at the first character decides its height, side and margins. */
 static long rd_layout(long off, bool draw)
 {
     if (off >= s_bsize) return s_bsize;
@@ -200,60 +313,74 @@ static long rd_layout(long off, bool draw)
     const int n = (int)fread(s_rbuf, 1, RD_BUF - 1, s_bf);
     s_rbuf[n] = 0;
     const bool at_eof = off + n >= s_bsize;
-    const font_t *f = s_rfont;
-    const int maxw = RD_X1 - RD_X0, space = font_cp_width(f, ' ');
-    int y = RD_Y0 + f->ascent;
-    int i = 0;
-    while (i < n && (s_rbuf[i] == '\n' || s_rbuf[i] == '\r' || s_rbuf[i] == ' ' || s_rbuf[i] == '\t')) i++;   /* page starts on text */
+    fm_load(off);
+    int y = RD_Y0, i = 0;                                  /* y: top of the line */
+    while (i < n && (rd_eol(s_rbuf[i]) || rd_space(s_rbuf[i]))) i++;   /* page starts on text */
+    bool first = true, para_end = false;
+    int nl_count = 0;
     for (;;) {
-        /* one line: take words while they fit */
-        int x = 0;
-        bool para_end = false;
-        int nl_count = 0;
+        if (i >= n) return at_eof ? s_bsize : off + (i > 0 ? i : n);
+        /* the line's own look */
+        const uint8_t st = fm_at(off + i);
+        const font_t *lf = rd_font((uint8_t)(st & ~ST_I));
+        const int lh = s_faces[rd_size(st)].line, in = st & ST_QUOTE ? s_rline : 0;
+        const int maxw = RD_X1 - RD_X0 - 2 * in, space = font_cp_width(rd_font(st & ST_H), ' ');
+        if (!first && para_end && !(st & ST_BR)) y += RD_PARA_GAP + (nl_count > 1 ? RD_LINE / 2 : 0);
+        if (!first && y + lf->ascent > RD_Y1) return off + i;
+        if (!first && para_end && ST_LEVEL(st) && y + 2 * lh + lf->ascent > RD_Y1) return off + i;   /* no heading alone at the bottom */
+        /* measure: take words while they fit */
+        const int a = i;
+        int x = 0, w = 0, z = i;                           /* w, z: width and end of the last word taken */
+        bool cut = false;                                  /* the word runs past the buffer: the next page starts with it */
+        para_end = false; nl_count = 0;
         while (i < n) {
-            char c = s_rbuf[i];
+            const char c = s_rbuf[i];
             if (c == '\r') { i++; continue; }
             if (c == '\n') { i++; nl_count++; para_end = true; break; }
-            if (c == ' ' || c == '\t') { if (x) x += space; i++; while (i < n && (s_rbuf[i] == ' ' || s_rbuf[i] == '\t')) i++; continue; }
-            /* a word */
+            if (rd_space(c)) { if (x) x += space; while (i < n && rd_space(s_rbuf[i])) i++; continue; }
             int j = i, ww = 0;
-            while (j < n && s_rbuf[j] != ' ' && s_rbuf[j] != '\t' && s_rbuf[j] != '\n' && s_rbuf[j] != '\r') {
+            while (j < n && !rd_space(s_rbuf[j]) && !rd_eol(s_rbuf[j])) {
                 const char *p = s_rbuf + j;
+                const font_t *f = rd_font(fm_at(off + j));
                 ww += font_cp_width(f, utf8_next(&p));
                 j = (int)(p - s_rbuf);
             }
-            if (j >= n && !at_eof) goto page_full_at_word;     /* the word runs past the buffer: next page starts with it */
+            if (j >= n && !at_eof) { cut = true; break; }
             if (x + ww > maxw) {
                 if (x > 0) break;                          /* wrap before this word */
-                /* a single word wider than the line: break it */
-                const char *p = s_rbuf + i;
-                while (p < s_rbuf + j) {
-                    const char *q = p;
-                    const int cw = font_cp_width(f, utf8_next(&q));
+                while (i < j) {                            /* a single word wider than the line: break it */
+                    const char *p = s_rbuf + i;
+                    const font_t *f = rd_font(fm_at(off + i));
+                    const int cw = font_cp_width(f, utf8_next(&p));
                     if (x + cw > maxw && x > 0) break;
-                    if (draw) font_draw_cp(f, RD_X0 + x, y, utf8_next(&p), 3); else p = q;
                     x += cw;
+                    i = (int)(p - s_rbuf);
                 }
-                i = (int)(p - s_rbuf);
+                w = x; z = i;
                 break;
-            }
-            if (draw) {
-                const char *p = s_rbuf + i;
-                int xx = RD_X0 + x;
-                while (p < s_rbuf + j) xx += font_draw_cp(f, xx, y, utf8_next(&p), 3);
             }
             x += ww;
             i = j;
+            w = x; z = i;
         }
+        if (draw) {
+            int xx = RD_X0 + in + (st & ST_CENTER ? (maxw - w) / 2 : st & ST_RIGHT ? maxw - w : 0);
+            for (int k = a; k < z; ) {
+                if (s_rbuf[k] == '\r') { k++; continue; }
+                if (rd_space(s_rbuf[k])) { if (k > a) xx += space; while (k < z && rd_space(s_rbuf[k])) k++; continue; }
+                const char *p = s_rbuf + k;
+                const font_t *f = rd_font(fm_at(off + k));
+                xx += font_draw_cp(f, xx, y + lf->ascent, utf8_next(&p), 3);
+                k = (int)(p - s_rbuf);
+            }
+        }
+        if (cut) return off + (i > 0 ? i : n);
         /* blank lines between paragraphs become a small gap; runs of them collapse */
-        while (para_end && i < n && (s_rbuf[i] == '\n' || s_rbuf[i] == '\r')) { if (s_rbuf[i] == '\n') nl_count++; i++; }
+        while (para_end && i < n && rd_eol(s_rbuf[i])) { if (s_rbuf[i] == '\n') nl_count++; i++; }
         if (i >= n && at_eof) return s_bsize;
-        y += RD_LINE + (para_end ? RD_PARA_GAP + (nl_count > 1 ? RD_LINE / 2 : 0) : 0);
-        if (y > RD_Y1) return off + i;
-        while (!para_end && i < n && (s_rbuf[i] == ' ' || s_rbuf[i] == '\t')) i++;
-        continue;
-page_full_at_word:
-        return off + (i > 0 ? i : n);
+        y += lh;
+        first = false;
+        while (i < n && rd_space(s_rbuf[i])) i++;
     }
 }
 
@@ -270,6 +397,12 @@ static long rd_prev(long cur)
         int c;
         while ((c = fgetc(s_bf)) != EOF && c != '\n' && start < cur) start++;
         start++;
+        if (start >= cur) {                                /* one paragraph longer than that: start after a space instead */
+            start = cur - 9000;
+            fseek(s_bf, start, SEEK_SET);
+            while ((c = fgetc(s_bf)) != EOF && c != ' ' && start < cur - 4000) start++;
+            start++;
+        }
     }
     long p = start, prev = start;
     for (int k = 0; k < 40 && p < cur; k++) {
@@ -690,13 +823,17 @@ static void app_read(const char *name)
     if (is_epub(name)) { if (!epub_prepare(name, path, sizeof(path))) return; }
     else snprintf(path, sizeof(path), "%s/%s", BOOKS_DIR, name);
     s_toc[0] = 0;
-    if (is_epub(name)) epub_toc_path(path, s_toc, sizeof(s_toc));
+    char fmt[300] = "";
+    if (is_epub(name)) { epub_side_path(path, ".toc", s_toc, sizeof(s_toc)); epub_side_path(path, ".fmt", fmt, sizeof(fmt)); }
     s_bf = fopen(path, "rb");
     if (!s_bf) return;
     fseek(s_bf, 0, SEEK_END);
     s_bsize = ftell(s_bf);
     s_rbuf = malloc(RD_BUF);
     if (!s_rbuf) { fclose(s_bf); return; }
+    s_fn = 0;
+    s_ff = fmt[0] ? fopen(fmt, "rb") : NULL;               /* without it the book is plain, as a .txt is */
+    if (s_ff) { fseek(s_ff, 0, SEEK_END); s_fn = ftell(s_ff) / 4; s_fm = malloc(FM_MAX * 4); }
     s_rot = rd_orient();                                   /* the page may be landscape; menus stay portrait */
     rd_style();
     s_nbm = bmk_list(name, s_bm, 40);
@@ -707,6 +844,7 @@ static void app_read(const char *name)
     int turns = 0;
     rd_draw(name, off, &next);
     show_full();
+    progress_set(name, off, next >= s_bsize);              /* now the book read last: its cover is the sleep screen */
     ESP_LOGI(TAG, "reader: %s, %ld bytes, from %ld", name, s_bsize, off);
     int cand = -1, seen = 0;                               /* auto-rotate: a new way up must be seen twice */
     while (s_fatal == ESP_OK) {
@@ -752,10 +890,10 @@ static void app_read(const char *name)
             s_rot = rd_orient();
             rd_style();
             if (to < 0) goto out;
-            if (to != off) progress_set(name, to);
             off = to;
             s_nbm = bmk_list(name, s_bm, 40);
             rd_draw(name, off, &next);
+            progress_set(name, off, next >= s_bsize);
             show_full();
             turns = 0;
             continue;
@@ -775,17 +913,21 @@ static void app_read(const char *name)
         if (++turns % full_every == 0) show_full();
         else if (pu_begin_all(0, 0, VW, VH)) show_partial_now();
         else show_full();
-        progress_set(name, off);
+        progress_set(name, off, next >= s_bsize);
     }
 out:
     s_rot = 0;
     accel_on(false);
-    progress_set(name, off);
+    progress_set(name, off, next >= s_bsize);
     free(s_rbuf); s_rbuf = NULL;
+    if (s_ff) fclose(s_ff);
+    s_ff = NULL;
+    free(s_fm); s_fm = NULL;
     fclose(s_bf); s_bf = NULL;
 }
 
 /* ---- library ---- */
+static int books_scan(void) { const int n = books_scan_az(); if (n > 0) books_by_recent(); return n; }
 #define LIB_Y0   120
 #define LIB_IH   96
 #define LIB_PER  10
@@ -795,7 +937,17 @@ static void lib_item(int i, bool sel)
     if (sel) { fb_rect(20, y + 6, SCR_W - 40, LIB_IH - 12, L_LIGHT); fb_frame(20, y + 6, SCR_W - 40, LIB_IH - 12, 3, L_BLACK); }
     char t[BOOK_NAME_MAX];
     book_title(s_books[i], t, sizeof(t));
-    font_text(&font_body, 44, y + 60, t, 3, SCR_W - 88);
+    const int p = s_bpct[i];
+    int right = SCR_W - 44;
+    if (p != PCT_NEW) {
+        char v[16];
+        if (p == PCT_DONE) strlcpy(v, "Finished", sizeof(v)); else snprintf(v, sizeof(v), "%d%%", p);
+        font_text_r(&font_small, right, y + 58, v, 2);
+        right -= font_width(&font_small, v) + 20;
+        fb_rect(44, y + 72, SCR_W - 88, 2, L_LIGHT);       /* how far, under the title */
+        fb_rect(44, y + 71, (SCR_W - 88) * (p > 100 ? 100 : p) / 100, 4, L_DARK);
+    }
+    font_text(&font_body, 44, y + 60, t, 3, right - 44);
 }
 static void lib_draw(int sel)
 {
@@ -841,9 +993,17 @@ static void app_books(void)
         default: break;
         }
         if (open >= 0) {
-            app_read(s_books[open]);
+            char nm[BOOK_NAME_MAX], last[BOOK_NAME_MAX];
+            long off = 0; bool done = false;
+            strlcpy(nm, s_books[open], sizeof(nm));
+            app_read(nm);
             if (s_fatal != ESP_OK) return;
             sel = open;
+            if (progress_last(last, sizeof(last), &off, &done) && !strcmp(last, nm)) {   /* it was opened: now at the top */
+                s_bpct[open] = (int8_t)book_pct(nm, off, done);
+                book_front(open);
+                sel = 0;
+            }
             lib_draw(sel);
             show_full();
             continue;

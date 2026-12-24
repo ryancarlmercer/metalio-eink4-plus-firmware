@@ -70,11 +70,11 @@ static void accel_quiet(void)
 }
 /* Measuring, for auto-rotate: 10 Hz, X/Y/Z, block data update + high resolution (stock CTRL_REG4 0x88, ±2 g,
  * 1 mg a step after >> 4). Interrupts stay off, so the shared GPIO2 line stays quiet. Off = accel_quiet's 1 Hz. */
+static int s_accel_st = -1;
 static void accel_on(bool on)
 {
-    static int state = -1;
-    if (!s_accel || state == (int)on) return;
-    state = on;
+    if (!s_accel || s_accel_st == (int)on) return;
+    s_accel_st = on;
     if (on) { reg_write(s_accel, 0x23, 0x88); reg_write(s_accel, 0x20, 0x27); }
     else reg_write(s_accel, 0x20, 0x10);
 }
@@ -95,7 +95,7 @@ static int accel_orient(void)
 }
 
 /* ---------------- buttons ---------------- */
-static uint8_t s_btn_idle;
+static uint8_t s_btn_idle, s_btn_held;                     /* port 1 with nothing pressed; buttons down at the last poll */
 static uint8_t btn_read_raw(bool *ok)
 {
     uint8_t v = 0;
@@ -105,7 +105,7 @@ static uint8_t btn_read_raw(bool *ok)
 /* returns a newly pressed button (debounced: two equal reads 20 ms apart), or 0 */
 static uint8_t btn_poll(void)
 {
-    static uint8_t last_raw, held;
+    static uint8_t last_raw;
     bool ok1, ok2;
     uint8_t a = btn_read_raw(&ok1);
     vTaskDelay(pdMS_TO_TICKS(20));
@@ -113,8 +113,8 @@ static uint8_t btn_poll(void)
     if (!ok1 || !ok2 || a != b) return 0;
     if (a != last_raw) { ESP_LOGI(TAG, "TCA port1 raw 0x%02x -> 0x%02x", last_raw, a); last_raw = a; }
     uint8_t pressed = (uint8_t)((a ^ s_btn_idle) & BTN_ALL);
-    uint8_t fresh = (uint8_t)(pressed & ~held);
-    held = pressed;
+    uint8_t fresh = (uint8_t)(pressed & ~s_btn_held);
+    s_btn_held = pressed;
     if (fresh & BTN_SELECT) return BTN_SELECT;
     if (fresh & BTN_UP) return BTN_UP;
     if (fresh & BTN_DOWN) return BTN_DOWN;
@@ -229,7 +229,7 @@ static esp_err_t sd_mount(void)
     slot.d0 = GPIO_NUM_20; slot.d1 = GPIO_NUM_21; slot.d2 = GPIO_NUM_22; slot.d3 = GPIO_NUM_23;
     slot.width = 4;
     slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
-    esp_vfs_fat_sdmmc_mount_config_t mc = { .format_if_mount_failed = false, .max_files = 4, .allocation_unit_size = 16 * 1024 };
+    esp_vfs_fat_sdmmc_mount_config_t mc = { .format_if_mount_failed = false, .max_files = 8, .allocation_unit_size = 16 * 1024 };
     hw_wdt_feed();
     esp_err_t err = esp_vfs_fat_sdmmc_mount(SD_MOUNT, &host, &slot, &mc, &s_card);
     hw_wdt_feed();
@@ -293,7 +293,7 @@ static const char s_cfg_template[] =
     "full_every = 8\n"
     "sleep_after = 60\n"
     "#\n"
-    "# Show a \"Sleeping\" screen while asleep (1) or leave the last screen up (0)\n"
+    "# While asleep, show the cover of the book you're reading (1), a plain \"Sleeping\" screen (2) or the last screen (0)\n"
     "sleep_screen = 1\n";
 
 static void cfg_load(void)
@@ -391,41 +391,43 @@ static void time_zone_setup(void)
  * RAM, the framebuffer and the picture on the panel all survive (the panel needs no power to hold it).
  * Wakes on a button (any TCA input change pulls GPIO2 low), a touch (GPIO5 low) or the timer. */
 typedef enum { WAKE_TIMER, WAKE_INPUT, WAKE_NONE } wake_t;
-static wake_t board_sleep(int64_t max_us)
+static bool s_slept_no_touch;                              /* the last sleep_once ignored a stuck touch line */
+/* no_btn: leave the button line out of the wake sources and the log quiet (see board_sleep) */
+static wake_t sleep_once(int64_t max_us, bool no_btn)
 {
     uint8_t v;
     reg_read(s_tca, 0x00, &v);                              /* reading both input ports re-arms the TCA INT line */
     reg_read(s_tca, 0x01, &v);
     for (int i = 0; i < 10 && !gpio_get_level(PIN_TCA_INT); i++) { vTaskDelay(pdMS_TO_TICKS(10)); reg_read(s_tca, 0x00, &v); reg_read(s_tca, 0x01, &v); }
-    /* An input line that is already low would wake us at once. If it stays low with no input behind it
-     * (seen on the touch line after a touch), sleep anyway without that wake source, and say so. */
-    static int64_t s_tca_low_since, s_touch_low_since;
+    /* An input line that is already low would wake us at once: report it as a wake, and board_sleep looks for a
+     * button behind it. A touch line that stays low with no touch (seen after a touch) is left out. */
+    static int64_t s_touch_low_since;
     const int64_t t_now = esp_timer_get_time();
     const bool tca_low = !gpio_get_level(PIN_TCA_INT), touch_low = s_touch_ok && !gpio_get_level(PIN_TOUCH_INT);
-    if (!tca_low) s_tca_low_since = 0; else if (!s_tca_low_since) s_tca_low_since = t_now;
     if (!touch_low) s_touch_low_since = 0; else if (!s_touch_low_since) s_touch_low_since = t_now;
-    const bool tca_stuck = tca_low && t_now - s_tca_low_since > 2000000;
+    const bool tca_stuck = no_btn;
     const bool touch_stuck = touch_low && t_now - s_touch_low_since > 2000000;
+    s_slept_no_touch = touch_stuck;
     if ((tca_low && !tca_stuck) || (touch_low && !touch_stuck)) { vTaskDelay(pdMS_TO_TICKS(20)); return WAKE_INPUT; }
-    if (tca_stuck || touch_stuck) {
+    if (touch_stuck && !no_btn) {
         uint8_t g = 0xff, p0 = 0xff, p1 = 0xff, p0b = 0xff, p1b = 0xff;
         if (s_touch_ok) reg_read(s_touch, 0xA4, &g);
         reg_read(s_tca, 0x00, &p0); reg_read(s_tca, 0x01, &p1);
         vTaskDelay(pdMS_TO_TICKS(5));
         reg_read(s_tca, 0x00, &p0b); reg_read(s_tca, 0x01, &p1b);
         const int lvl = gpio_get_level(PIN_TCA_INT);
-        ESP_LOGW(TAG, "sleep: %s%s INT stuck low, not used as a wake source this time (TCA in %02x %02x then %02x %02x, INT now %d; touch G_MODE 0x%02x)",
-                 tca_stuck ? "button" : "", touch_stuck ? (tca_stuck ? " and touch" : "touch") : "", p0, p1, p0b, p1b, lvl, g);
-        sdlog("%s%s INT stuck low: TCA in %02x %02x then %02x %02x, INT now %d, touch G_MODE %02x",
-              tca_stuck ? "button" : "", touch_stuck ? (tca_stuck ? " and touch" : "touch") : "", p0, p1, p0b, p1b, lvl, g);
+        ESP_LOGW(TAG, "sleep: %s INT stuck low, not used as a wake source this time (TCA in %02x %02x then %02x %02x, INT now %d; touch G_MODE 0x%02x)",
+                 "touch", p0, p1, p0b, p1b, lvl, g);
+        sdlog("%s INT stuck low: TCA in %02x %02x then %02x %02x, INT now %d, touch G_MODE %02x",
+              "touch", p0, p1, p0b, p1b, lvl, g);
     }
     esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_ALL);
     if (!tca_stuck) gpio_wakeup_enable(PIN_TCA_INT, GPIO_INTR_LOW_LEVEL);
     if (s_touch_ok && !touch_stuck) gpio_wakeup_enable(PIN_TOUCH_INT, GPIO_INTR_LOW_LEVEL);
     esp_sleep_enable_gpio_wakeup();
     if (max_us > 0) esp_sleep_enable_timer_wakeup(max_us);
-    ESP_LOGI(TAG, "sleep (%lld s max)", max_us / 1000000);
-    sdlog("sleep (%lld s max), wake on%s%s%s", max_us / 1000000, tca_stuck ? "" : " buttons", s_touch_ok && !touch_stuck ? " touch" : "", max_us > 0 ? " timer" : "");
+    if (!no_btn) ESP_LOGI(TAG, "sleep (%lld s max)", max_us / 1000000);
+    if (!no_btn) sdlog("sleep (%lld s max), wake on%s%s%s", max_us / 1000000, tca_stuck ? "" : " buttons", s_touch_ok && !touch_stuck ? " touch" : "", max_us > 0 ? " timer" : "");
     fflush(stdout);
     hw_wdt_stop();
     const int64_t t0 = esp_timer_get_time();
@@ -435,11 +437,52 @@ static wake_t board_sleep(int64_t max_us)
     if (s_touch_ok) gpio_wakeup_disable(PIN_TOUCH_INT);
     const uint32_t causes = esp_sleep_get_wakeup_causes();
     const wake_t w = err != ESP_OK ? WAKE_NONE : (causes & BIT(ESP_SLEEP_WAKEUP_TIMER)) && !(causes & BIT(ESP_SLEEP_WAKEUP_GPIO)) ? WAKE_TIMER : WAKE_INPUT;
+    if (no_btn && w == WAKE_TIMER) return w;
     ESP_LOGI(TAG, "woke after %lld ms: %s (causes 0x%lx)", (esp_timer_get_time() - t0) / 1000,
              err != ESP_OK ? esp_err_to_name(err) : w == WAKE_TIMER ? "timer" : "input", (unsigned long)causes);
     sdlog("woke after %lld ms: %s (causes 0x%lx, buttons INT %d, touch INT %d)", (esp_timer_get_time() - t0) / 1000,
           err != ESP_OK ? esp_err_to_name(err) : w == WAKE_TIMER ? "timer" : "input", (unsigned long)causes,
           gpio_get_level(PIN_TCA_INT), gpio_get_level(PIN_TOUCH_INT));
+    return w;
+}
+/* Sleeps until a real press or touch, or the timer. The button line (GPIO2) is shared with the accelerometer and
+ * with the expander's other inputs, so a wake with that line low, no button down and no touch is not the user:
+ * back to sleep. The accelerometer stops measuring meanwhile (auto-rotate had left it on, and the device woke 5 ms
+ * after falling asleep). If the line keeps doing it, it is left out and the buttons are looked at once a second. */
+#define WAKE_FALSE_MAX 20
+static wake_t board_sleep(int64_t max_us)
+{
+    const int64_t t0 = esp_timer_get_time();
+    const int accel_was = s_accel_st;
+    accel_on(false);
+    wake_t w;
+    for (int n = 0;;) {
+        hw_wdt_feed();
+        int64_t left = 0;
+        if (max_us > 0 && (left = max_us - (esp_timer_get_time() - t0)) <= 0) { w = WAKE_TIMER; break; }
+        const bool look = n >= WAKE_FALSE_MAX;
+        if (look && (left == 0 || left > 1000000)) left = 1000000;
+        w = sleep_once(left, look);
+        if (w == WAKE_NONE) break;
+        const bool line_low = !gpio_get_level(PIN_TCA_INT);
+        bool ok;
+        uint8_t p1 = btn_read_raw(&ok), p0 = 0, src = 0;
+        if (!ok) p1 = btn_read_raw(&ok);
+        if (ok && (~p1 & BTN_ALL)) { w = WAKE_INPUT; break; }
+        if (s_touch_ok && !s_slept_no_touch && !gpio_get_level(PIN_TOUCH_INT)) { w = WAKE_INPUT; break; }
+        if (w == WAKE_TIMER) { if (look) continue; break; }
+        if (!ok || !line_low) break;                       /* can't tell, or a very short tap: take it as input */
+        reg_read(s_tca, 0x00, &p0);
+        if (s_accel) reg_read(s_accel, 0x31, &src);
+        n++;
+        if (n <= 3 || n == WAKE_FALSE_MAX) {
+            ESP_LOGW(TAG, "false wake %d: TCA in %02x %02x, AOI1_SRC %02x, INT now %d", n, p0, p1, src, gpio_get_level(PIN_TCA_INT));
+            sdlog("false wake %d: TCA in %02x %02x, AOI1_SRC %02x, INT now %d%s", n, p0, p1, src, gpio_get_level(PIN_TCA_INT),
+                  n == WAKE_FALSE_MAX ? "; checking the buttons once a second from here" : "");
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+    if (accel_was == 1) accel_on(true);
     return w;
 }
 
@@ -691,7 +734,11 @@ static void board_init(void)
     board_add(RTC_ADDR, &s_rtc, &s_rtc_ok);
     uint8_t cfg1 = 0; bool ok;
     reg_read(s_tca, 0x07, &cfg1);
-    s_btn_idle = btn_read_raw(&ok);
+    /* the buttons are active low. POWER is still held right after switching on with it: that is neither the idle
+     * level nor a press */
+    const uint8_t b0 = btn_read_raw(&ok);
+    s_btn_idle = b0 | BTN_ALL;
+    s_btn_held = ok ? (uint8_t)(~b0 & BTN_ALL) : 0;
     const battery_t bt = battery_read();
     ESP_LOGW(TAG, "board: buttons idle 0x%02x (cfg 0x%02x), touch %s, gauge %s (%d%% %d mV %d mA), RTC %s",
              s_btn_idle, cfg1, s_touch_ok ? "ok" : "MISSING", s_gauge_ok ? "ok" : "MISSING", bt.soc, bt.mv, bt.ma, s_rtc_ok ? "ok" : "MISSING");

@@ -206,11 +206,31 @@ static bool power_down_ordered(uint8_t *last_pg, int *ms)
     return asleep;
 }
 
+/* After a real power-off the TCA9555 is back at its defaults (every pin an input, every latch high): stock hasn't run
+ * to set it up. Do it here, to the state stock leaves: SCR_EN, touch reset and P14's supply high; panel power, motor,
+ * amplifier and the power-off pulse (P13) low. Levels are written before the directions, so nothing is driven
+ * high on the way. Any other state is left alone. */
+static esp_err_t expander_cold_init(void)
+{
+    uint8_t cfg0, cfg1;
+    ESP_RETURN_ON_ERROR(tca_read_retry(0x06, &cfg0), TAG, "tca cfg0");
+    ESP_RETURN_ON_ERROR(tca_read_retry(0x07, &cfg1), TAG, "tca cfg1");
+    if (cfg0 != 0xFF || cfg1 != 0xFF) return ESP_OK;
+    ESP_RETURN_ON_ERROR(reg_write(s_tca, 0x02, TCA_P0_SCR_EN), TAG, "tca out0");
+    ESP_RETURN_ON_ERROR(reg_write(s_tca, 0x03, 0x14), TAG, "tca out1");      /* P12, P14 */
+    ESP_RETURN_ON_ERROR(reg_write(s_tca, 0x06, 0xC0), TAG, "tca cfg0");      /* P6, P7 stay inputs */
+    ESP_RETURN_ON_ERROR(reg_write(s_tca, 0x07, 0xE3), TAG, "tca cfg1");      /* P12-P14 outputs */
+    vTaskDelay(pdMS_TO_TICKS(80));                                           /* supplies settle, as stock */
+    ESP_LOGW(TAG, "TCA9555 was at its power-on defaults: set up as stock does");
+    return ESP_OK;
+}
+
 /* Panel power must be fully OFF and the expander in the state stock leaves it. Changes nothing
  * except forcing the three power bits low as outputs (they already were on the last runs). */
 static esp_err_t power_precheck(void)
 {
     uint8_t out0, cfg0, in0;
+    ESP_RETURN_ON_ERROR(expander_cold_init(), TAG, "expander set-up");
     ESP_RETURN_ON_ERROR(tca_read_retry(0x02, &out0), TAG, "tca out0");
     ESP_RETURN_ON_ERROR(tca_read_retry(0x06, &cfg0), TAG, "tca cfg0");
     ESP_RETURN_ON_ERROR(tca_read_retry(0x00, &in0), TAG, "tca in0");
