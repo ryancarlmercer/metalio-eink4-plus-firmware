@@ -19,6 +19,7 @@
 
 #define COV_W 684                            /* the largest picture: full width, room for two lines below it */
 #define COV_H 1050
+static int s_cv_w = COV_W, s_cv_h = COV_H;   /* the box a picture is fitted into; changed for pictures inside books */
 static const int s_cov_lum[4] = { 255, 176, 92, 0 };     /* brightness taken for the 4 levels */
 
 /* ---- resize and dither ---- */
@@ -38,8 +39,8 @@ static const char *cv_out_begin(cv_out_t *c, FILE *o, int sw, int sh)
     memset(c, 0, sizeof(*c));
     if (sw < 8 || sh < 8) return "the picture is too small";
     c->o = o; c->sw = sw; c->sh = sh;
-    c->dw = COV_W; c->dh = (int)((int64_t)sh * COV_W / sw);
-    if (c->dh > COV_H) { c->dh = COV_H; c->dw = (int)((int64_t)sw * COV_H / sh); }
+    c->dw = s_cv_w; c->dh = (int)((int64_t)sh * s_cv_w / sw);
+    if (c->dh > s_cv_h) { c->dh = s_cv_h; c->dw = (int)((int64_t)sw * s_cv_h / sh); }
     if (c->dw < 8 || c->dh < 8) return "the picture is too long and thin";
     c->need = sh;
     c->acc = calloc(c->dw, sizeof(uint32_t));
@@ -140,7 +141,7 @@ static const char *cv_finish(FILE *g, FILE *o)
     ESP_LOGI(TAG, "cover: brightness %d..%d, 128 becomes %d", lo, hi, lut[128]);
     if (fwrite(hd, 1, 8, o) != 8) err = "can't write to the SD card";
     for (int y = 0; y < h && !err; y++) {
-        if (y % 32 == 0) hw_wdt_feed();
+        if (y % 32 == 0) { hw_wdt_feed(); busy_poll(); }
         if (fread(in, 1, w, g) != (size_t)w) { err = "can't read the SD card"; break; }
         int16_t *e = e0 + 1, *n = e1 + 1;
         memset(e1, 0, (w + 2) * sizeof(int16_t));
@@ -280,8 +281,8 @@ static const char *jp_sof(jpg_t *j)
     const int pw = (j->w * j->c[0].h + j->hmax - 1) / j->hmax, ph = (j->h * j->c[0].v + j->vmax - 1) / j->vmax;
     j->bw = (pw + 7) / 8; j->bh = (ph + 7) / 8; j->stride = j->mcux * j->c[0].h;
     /* the result's width, then the smallest N that reaches it */
-    int dw = COV_W;
-    if ((int64_t)ph * COV_W / pw > COV_H) dw = (int)((int64_t)pw * COV_H / ph);
+    int dw = s_cv_w;
+    if ((int64_t)ph * s_cv_w / pw > s_cv_h) dw = (int)((int64_t)pw * s_cv_h / ph);
     j->n = 1;
     while (j->n < 16 && pw * j->n / 8 < dw) j->n++;
     j->k = j->n < 8 ? j->n : 8;
@@ -430,7 +431,7 @@ static const char *jp_scan(jpg_t *j, FILE *o, const char *tmp_path, bool *done)
             if (!j->prog) jp_recon(j, j->co + y * row);
             else if (fwrite(j->co + y * row, sizeof(int16_t), row, j->tmp) != row) return "can't write to the SD card";
         }
-        hw_wdt_feed();
+        hw_wdt_feed(); busy_poll();
         if (my % 8 == 7) vTaskDelay(1);
     }
     if (j->prog) j->nscan++;
@@ -463,7 +464,7 @@ static const char *jp_merge(jpg_t *j, FILE *o)            /* progressive: add up
             for (size_t i = 0; i < row; i++) j->co[i] += j->add[i];
         }
         jp_recon(j, j->co);
-        hw_wdt_feed();
+        hw_wdt_feed(); busy_poll();
         if (y % 8 == 7) vTaskDelay(1);
     }
     return NULL;
@@ -556,7 +557,7 @@ static void png_row(png_t *p)
     cv_row(&p->out, p->grey);
     uint8_t *t = p->cur; p->cur = p->prev; p->prev = t;
     p->at = 0;
-    if (++p->y % 32 == 0) { hw_wdt_feed(); vTaskDelay(1); }
+    if (++p->y % 32 == 0) { hw_wdt_feed(); busy_poll(); vTaskDelay(1); }
 }
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static const char *cover_png(FILE *f, FILE *o, char *info, size_t info_sz)
@@ -662,16 +663,18 @@ static bool cover_old(const char *cov)       /* made before the contrast stretch
     fclose(f);
     return old;
 }
-/* Draws a .cov picture centred in the full width, from the top down to at most y1. False if there is none. */
-static bool cover_draw(const char *cov, int y1)
+/* Draws a .cov picture in the box: centred in it, or at its bottom left. False if there is none that fits. Puts the
+ * picture's place in at, if given. */
+static bool cover_put(const char *cov, int bx, int by, int bw, int bh, bool centred, int at[4])
 {
     FILE *f = fopen(cov, "rb");
     if (!f) return false;
     uint8_t h[8], line[(COV_W + 3) / 4];
     bool ok = fread(h, 1, 8, f) == 8 && !memcmp(h, "COV", 3);
     const int w = h[4] | h[5] << 8, ht = h[6] | h[7] << 8;
-    if (w < 1 || w > COV_W || ht < 1 || ht > y1) ok = false;
-    const int x0 = (SCR_W - w) / 2, y0 = (y1 - ht) / 2;
+    if (w < 1 || w > COV_W || w > bw || ht < 1 || ht > bh) ok = false;
+    const int x0 = centred ? bx + (bw - w) / 2 : bx, y0 = centred ? by + (bh - ht) / 2 : by + bh - ht;
+    if (at) { at[0] = x0; at[1] = y0; at[2] = w; at[3] = ht; }
     for (int y = 0; ok && y < ht; y++) {
         if (fread(line, 1, (w + 3) / 4, f) != (size_t)(w + 3) / 4) { ok = false; break; }
         for (int x = 0; x < w; x++) fb_px(x0 + x, y0 + y, line[x >> 2] >> (2 * (x & 3)) & 3);
@@ -680,3 +683,4 @@ static bool cover_draw(const char *cov, int y1)
     fclose(f);
     return ok;
 }
+static bool cover_draw(const char *cov, int y1) { return cover_put(cov, 0, 0, SCR_W, y1, true, NULL); }      /* the sleep screen */

@@ -29,24 +29,29 @@ static const char s_ph_page[] =
     "h1{font-size:1.5em}h2{font-size:1.15em;margin-top:2em}button,.b{display:block;width:100%;box-sizing:border-box;padding:16px;"
     "font:inherit;font-weight:600;text-align:center;border:2px solid;border-radius:10px;background:none;color:inherit;cursor:pointer}"
     "input[type=file]{position:absolute;opacity:0;width:1px;height:1px}input:focus-visible+.b{outline:3px solid Highlight}"
-    "textarea{width:100%;box-sizing:border-box;font:inherit;padding:12px;border-radius:10px;margin-bottom:12px}"
+    "textarea,#ti{width:100%;box-sizing:border-box;font:inherit;padding:12px;border-radius:10px;margin-bottom:12px}"
     "li{margin:.5em 0;overflow-wrap:anywhere}small{opacity:.75}</style>"
     "<h1>Send to the reader</h1><h2>Books</h2><p>EPUB or plain text (.txt), without copy protection.</p>"
     "<input type=file id=f multiple accept='.epub,.txt,application/epub+zip,text/plain'><label class=b for=f>Choose books</label>"
-    "<ul id=l aria-live=polite></ul><h2>Note</h2><label for=t><small>Up to 4000 characters. It appears under Notes.</small></label>"
+    "<ul id=l aria-live=polite></ul><h2>Article</h2><p>Paste a web article, or any text, to read it as a book. It goes in the Articles folder.</p>"
+    "<input id=ti placeholder=Title aria-label=Title maxlength=80><textarea id=a rows=5 aria-label='Text of the article'></textarea>"
+    "<button id=s>Send as a book</button><h2>Note</h2><label for=t><small>Up to 4000 characters. It appears under Notes.</small></label>"
     "<textarea id=t rows=5></textarea><button id=n>Send note</button><p id=m aria-live=polite></p>"
     "<p><small>When you're done, press POWER on the reader.</small></p><script>"
     "const B=location.pathname.replace(/\\/+$/,''),$=i=>document.getElementById(i),q=[];let busy=0;"
     "function nm(s){let d=s.lastIndexOf('.'),a=[...(d<0?s:s.slice(0,d))],e=d<0?'':s.slice(d);"
     "while(encodeURIComponent(a.join('')).length>350)a.pop();return encodeURIComponent(a.join('')+e)}"
-    "function put(f,s){return new Promise(r=>{const x=new XMLHttpRequest();x.open('POST',B+'/book?name='+nm(f.name));"
+    "function put(f,s){return new Promise(r=>{const x=new XMLHttpRequest();x.open('POST',B+'/book?'+(f.art||'')+'name='+nm(f.name));"
     "x.upload.onprogress=e=>s('sending, '+Math.round(e.loaded*100/(e.total||1))+'%');"
     "x.onload=()=>r(x.status==200?'on the reader':x.responseText||'failed');x.onerror=()=>r('failed: is the reader still waiting?');x.send(f)})}"
     "async function run(){if(busy)return;busy=1;while(q.length){const[f,s]=q.shift();s('checking');let r;"
-    "try{r=await(await fetch(B+'/check?size='+f.size+'&name='+nm(f.name))).text()}catch(e){r='failed: is the reader still waiting?'}"
-    "s(r=='ok'?await put(f,s):r)}busy=0}"
-    "$('f').onchange=()=>{for(const f of $('f').files){const i=document.createElement('li');$('l').append(i);"
-    "const s=t=>{i.textContent=f.name+': '+t};s('waiting');q.push([f,s])}$('f').value='';run()};"
+    "try{r=await(await fetch(B+'/check?'+(f.art||'')+'size='+f.size+'&name='+nm(f.name))).text()}catch(e){r='failed: is the reader still waiting?'}"
+    "r=r=='ok'?await put(f,s):r;s(r);if(f.done)f.done(r=='on the reader')}busy=0}"
+    "function add(f){const i=document.createElement('li');$('l').append(i);const s=t=>{i.textContent=f.name+': '+t};s('waiting');q.push([f,s])}"
+    "$('f').onchange=()=>{for(const f of $('f').files)add(f);$('f').value='';run()};"
+    "$('s').onclick=()=>{const t=$('a').value.trim();if(!t)return;let h=$('ti').value.trim();const d=h?h+'\\n\\n'+t:t;"
+    "if(!h)h=t.split('\\n')[0].slice(0,60).trim();const f=new File([d],h+'.txt',{type:'text/plain'});f.art='art=1&';"
+    "f.done=ok=>{if(ok&&$('a').value.trim()==t)$('a').value=$('ti').value=''};add(f);run()};"
     "$('n').onclick=async()=>{const t=$('t').value;if(!t.trim())return;$('n').disabled=1;$('m').textContent='Sending...';"
     "try{const r=await fetch(B+'/note',{method:'POST',body:t}),x=await r.text();$('m').textContent=r.ok?'The note is on the reader.':x;"
     "if(r.ok)$('t').value=''}catch(e){$('m').textContent='Failed: is the reader still waiting?'}$('n').disabled=0};"
@@ -80,7 +85,11 @@ static const char *ph_target(httpd_req_t *r, const char *path, int64_t size, cha
     strlcpy(raw, q ? q + 5 : "", sizeof(raw));
     raw[strcspn(raw, "&")] = 0;
     ph_unescape(raw);
-    if (!ph_book_name(raw, name, BOOK_NAME_MAX)) return "not a book the reader can open (EPUB or .txt)";
+    char file[96];
+    if (!ph_book_name(raw, file, sizeof(file))) return "not a book the reader can open (EPUB or .txt)";
+    const bool art = strstr(path, "art=1") != NULL;        /* pasted text gets its own folder */
+    if (art) mkdir(BOOKS_DIR "/Articles", 0775);
+    snprintf(name, BOOK_NAME_MAX, "%s%s", art ? "Articles/" : "", file);
     snprintf(full, fulln, "%s/%s", BOOKS_DIR, name);
     if (stat(full, &st) == 0) return "already on the reader";
     if (size <= 0) return "the file is empty";

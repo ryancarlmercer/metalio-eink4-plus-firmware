@@ -31,12 +31,20 @@ The status line at the top shows the battery and the time.
 
 ## Books
 
-Put `.txt` or `.epub` files in a `books` folder at the root of the SD card. UTF-8 is expected, and older Windows
+Put `.txt` or `.epub` files in a `books` folder at the root of the SD card, or in folders inside it (up to three deep, as
+Calibre makes them). UTF-8 is expected, and older Windows
 (CP1252) files are read too. Long file names and accented letters are fine. If the folder is empty, the firmware
 writes a short `Welcome.txt` that explains the controls.
 
-- The library lists the books, 10 per page. Those you have opened come first, the latest at the top, with how far
-  you are (a percentage and a bar, or "Finished" once the last page has been shown); the rest follow by title.
+- The library shows the books' covers, 9 per page, or a plain list, 10 per page (**Books, shown as** in Settings). Those you have opened come first, the latest at the top, with how far
+  you are (a percentage, or "Finished" once the last page has been shown); the rest follow by title. It holds
+  120 books, and leaves out any whose folder and file name together are longer than 143 bytes.
+- Small covers are made (0.6 to 1.2 s each) the first time a page of the library is shown, without opening the books, and kept as
+  `custom/epub/<...>.thm`. The page comes up at once with plain covers and is filled in row by row; you can go on using
+  it meanwhile. Text files, and EPUBs without a usable cover, keep a plain one with the title on it (an empty `.thm`
+  means "has none"; delete it to try again).
+- Hold a finger on a book for its own page: open it, mark it as finished or not, start it over, see its reading stats,
+  or delete it (asked twice). Deleting removes the file, its converted copy, bookmarks and position; highlights stay.
 - The position in each book is saved in `custom/progress.txt` and restored when you reopen it
   ("offset<TAB>file name" lines, the book read last at the end; a `+` after the offset = read to the end).
 - Page turns use a fast partial update (~0.6 s). Every `full_every` pages, the whole screen refreshes once
@@ -45,7 +53,7 @@ writes a short `Welcome.txt` that explains the controls.
 **EPUB.** The first time an EPUB is opened, it is converted to plain text (a few seconds; "Preparing this
 book…") and saved in `custom/epub/` as `<file name>.<file size>.txt`; after that it opens at once. Chapters
 come in reading (spine) order. Bold, italics, headings (larger and bold), centred and right-aligned text, block quotes
-and the line breaks of verse are kept; pictures inside the text, other styling and links are left out. The library shows each EPUB's own title (`dc:title`), read once and cached in
+the line breaks of verse, pictures, and links within the book are kept; other styling is left out. The library shows each EPUB's own title (`dc:title`), read once and cached in
 `custom/epub/titles.txt`. Copy-protected (DRM) EPUBs can't be opened. Replacing a
 book with a different file converts it again (the cache is keyed by size); delete `custom/epub/` to clear it.
 
@@ -55,7 +63,21 @@ byte as it comes out, so memory use stays near 92 KB whatever the book's size (s
 with the library open or after Wi-Fi, so the conversion borrows the framebuffer's 208 KB; the e-ink panel keeps
 showing "Preparing this book…" meanwhile. The chapter list is saved beside the text as `<...>.toc`
 ("offset<TAB>name" lines), the styles as `<...>.fmt` and the cover as `<...>.cov`; books converted by an older
-version are converted once more to make them. The text itself comes out the same, so positions and bookmarks still fit.
+version are converted once more to make them. Since pictures were added, that can shift the text by a few bytes;
+the converter keeps a list of where, and moves the saved position and bookmarks to match (`ep_moved`).
+
+**Pictures** (`main/pics.inc`). A picture is the character U+FFFC on a line of its own in the converted text. `.pic` has a
+32-bit record for each: where it is in the text and in the zip, and its size, read from the first bytes of the file so that
+pages can be laid out without decoding anything. A picture is decoded the first time a page with it is shown ("Preparing a
+picture…"), with the code for covers and the framebuffer's memory, and kept in `.pix` for the next time. It is made as large
+as fits, at most twice its own size. Hold a finger on one to see it on the whole screen, turned if it is wider than high.
+JPEG and PNG only; ornaments under 100×48 pixels are left out, and a picture whose text alternative is a single capital (a
+drawn first letter) becomes that letter.
+
+**Links and footnotes** (`main/marks.inc`). Links to other places in the book are underlined. Tapping a footnote mark (a
+number, `[12]`, `*`) opens the note in a box over the page, with a button to go there. Other links go straight to their
+place. After that "Back" at the bottom left, or HOME, returns to the page you left; four page turns later it is dropped. The
+links are in `.lnk`: records of three 32-bit words, the first and last byte of the link's text and its target.
 
 **Styles** (`main/epub.inc`) are kept out of the text: `.fmt` is a list of 32-bit words, the text offset in the low
 24 bits and the style from there on in the high 8. They come from the tags and from `font-weight`, `font-style` and
@@ -93,10 +115,22 @@ Free books: Project Gutenberg's EPUB or "Plain Text UTF-8" downloads.
 - Add or remove a bookmark on the current page (a ribbon marks it at the top corner), and Bookmarks: a list
   with the start of each page; tap one to jump there, or its X to delete it. Bookmarks are kept in
   `custom/bookmarks.txt`.
+- Highlights: the same kind of list (see below).
+- Reading stats (see below).
 - Front light, and Close the book. The HOME key below the screen also closes the book.
 
+**Highlights.** Hold a finger on a word and choose "Highlight…" under its meaning. The sentence is selected; tap another word
+to move the nearer end there, turn the page with the keys for a passage that goes on, or choose Paragraph. Save (or
+POWER) keeps it, shaded on the page. Each book has its own list, `highlights/<book file name>.txt` on the card: plain text with
+the position, the date and the passage, to read or copy on a computer. A highlight is at most 4000 bytes, a book at most 200.
+
+**Reading stats** (`main/stats.inc`): time and pages for the book, the time left in the chapter and the book, and minutes a
+day for the last two weeks. The page's footer shows the time left too (`read_left = 0` hides it). The estimate uses your own speed in this book, or in all books until it has
+5 minutes to go by; pages turned within 4 seconds or left for over 3 minutes don't count towards it. A page left open counts
+for 3 minutes at most. Kept in `custom/stats.txt`.
+
 **Dictionary.** Hold a finger on a word for about half a second and a box shows its meaning; any tap or button closes
-it. It needs `custom/dictionary.txt` on the card: download [dictionary.txt](https://github.com/ryancarlmercer/metalio-eink4-plus-firmware/releases/download/v0.5.0/dictionary.txt)
+it, except its Highlight button. It needs `custom/dictionary.txt` on the card: download [dictionary.txt](https://github.com/ryancarlmercer/metalio-eink4-plus-firmware/releases/download/v0.5.0/dictionary.txt)
 (13 MB, from the v0.5.0 release), or make it from [Open English WordNet](https://github.com/globalwordnet/english-wordnet)
 with `tools/mkdict.py`. Regular endings
 (cities, stopped, making) are worked out on the reader and irregular ones (went) are in the file. WordNet covers nouns,
@@ -135,8 +169,8 @@ already on the card opens straight away. While a book is open the list waits on 
 ### From your phone
 
 The reader joins your Wi-Fi and serves a small web page. Scan the QR code on its screen with a phone (or type the
-address below it in any browser) on the **same Wi-Fi network**, choose EPUB or `.txt` files, or type a note, and
-send. Press POWER or HOME on the reader when you're done; it also stops after 10 minutes without use. Then it lists
+address below it in any browser) on the **same Wi-Fi network**, choose EPUB or `.txt` files, paste an article, or type a note, and
+send. An article (any text) becomes a `.txt` book in `books/Articles`, named by its title or first line. Press POWER or HOME on the reader when you're done; it also stops after 10 minutes without use. Then it lists
 what arrived.
 
 - It takes about 1 MB per second: an 11 MB book in 10 s, of which 2.5 s was the card.
@@ -274,13 +308,15 @@ be set on the device.
 | `sleep_screen` | 1 | while asleep, show the cover of the book you're reading (1), a plain "Sleeping" screen (2) or the last screen (0) |
 | `light` | 0 | front light brightness, 0–100 (0 = off) |
 | `light_warmth` | 50 | 0 = all cool LEDs, 100 = all warm, 50 = both fully |
+| `library` | covers | Books shows covers (`covers`) or a list (`list`) |
 | `read_size` | m | reader text size: `s`, `m`, `l`, `xl` |
 | `read_margins` | normal | reader margins: `narrow`, `normal`, `wide` |
+| `read_left` | 1 | show the time left in the chapter at the bottom of the page (config.txt only) |
 | `read_orient` | portrait | reader page: `portrait`, `left` (landscape, keys on the left), `right`, `auto` (turns with the device) |
 | `opds_url` | none | address of your own OPDS catalogue, for Get books > My library |
 | `vcom` | 1200 | screen voltage (VCOM) in mV: 1200, 1600 or 2000, the levels of stock's "Black depth"; anything else counts as 1200. Not shown to reduce the greying of white areas; changes how dark blacks and greys look |
 | `title` | Custom firmware | the title at the top of the home screen (Settings has a keyboard for it) |
 
-Other files the firmware keeps in `custom/`: `progress.txt` (reading positions), `bookmarks.txt` (byte offset and book name per line), `screen.bin` (the screen
+Other files the firmware keeps in `custom/`: `progress.txt` (reading positions), `bookmarks.txt` (byte offset and book name per line), `stats.txt` (reading time per day and book), `screen.bin` (the screen
 saved during sleep) and `log.txt` (a short log of start-ups, sleeps, wakes and inputs, for debugging what
 happens while USB is down).

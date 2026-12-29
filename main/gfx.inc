@@ -181,6 +181,7 @@ static uint32_t utf8_next(const char **ps)
 }
 static const font_glyph_t *font_glyph(const font_t *f, uint32_t cp)
 {
+    if (cp == 0xFFFC) return NULL;                         /* stands for a picture in a book's text */
     int lo = 0, hi = f->count - 1;
     while (lo <= hi) {
         int m = (lo + hi) / 2;

@@ -229,7 +229,7 @@ static esp_err_t sd_mount(void)
     slot.d0 = GPIO_NUM_20; slot.d1 = GPIO_NUM_21; slot.d2 = GPIO_NUM_22; slot.d3 = GPIO_NUM_23;
     slot.width = 4;
     slot.flags = SDMMC_SLOT_FLAG_INTERNAL_PULLUP;
-    esp_vfs_fat_sdmmc_mount_config_t mc = { .format_if_mount_failed = false, .max_files = 8, .allocation_unit_size = 16 * 1024 };
+    esp_vfs_fat_sdmmc_mount_config_t mc = { .format_if_mount_failed = false, .max_files = 10, .allocation_unit_size = 16 * 1024 };
     hw_wdt_feed();
     esp_err_t err = esp_vfs_fat_sdmmc_mount(SD_MOUNT, &host, &slot, &mc, &s_card);
     hw_wdt_feed();
@@ -660,6 +660,25 @@ static void usj_reconnect(void)
     ESP_LOGW(TAG, "USB reconnected after sleep");
 }
 
+/* Long work that can be interrupted (covers for the library) calls busy_poll() now and then: a press or touch made
+ * meanwhile is kept, and the next wait_event() returns it. */
+static bool s_busy;
+static event_t s_busy_ev;
+static void busy_poll(void)
+{
+    static int64_t last;
+    const int64_t now = esp_timer_get_time();
+    if (!s_busy || s_busy_ev.type != EV_NONE || now - last < 80000) return;
+    s_hold_ok = true;
+    s_busy_ev = touch_poll();
+    s_hold_ok = false;
+    if (s_busy_ev.type == EV_NONE) {
+        const uint8_t b = btn_poll();
+        s_busy_ev.type = b == BTN_UP ? EV_UP : b == BTN_DOWN ? EV_DOWN : b == BTN_SELECT ? EV_SELECT : EV_NONE;
+    }
+    last = esp_timer_get_time();
+}
+
 /* Waits for input up to timeout_ms (-1 = forever). After sleep_after seconds without input the device
  * light-sleeps; a timer wake past the timeout returns EV_TIMER. */
 static event_t wait_event(int timeout_ms)
@@ -667,7 +686,9 @@ static event_t wait_event(int timeout_ms)
     const int64_t deadline = timeout_ms < 0 ? INT64_MAX : esp_timer_get_time() + (int64_t)timeout_ms * 1000;
     for (;;) {
         hw_wdt_feed();
-        event_t e = touch_poll();
+        event_t e = s_busy_ev;
+        s_busy_ev.type = EV_NONE;
+        if (e.type == EV_NONE) e = touch_poll();
         if (e.type == EV_NONE) {
             const uint8_t b = btn_poll();
             e.type = b == BTN_UP ? EV_UP : b == BTN_DOWN ? EV_DOWN : b == BTN_SELECT ? EV_SELECT : EV_NONE;

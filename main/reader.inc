@@ -1,5 +1,6 @@
 /*
- * Books: a library of .txt and .epub files in /books on the SD card, and a reader.
+ * Books: a library of .txt and .epub files in /books on the SD card and the folders in it, and a reader.
+ * A book's name here is its path below /books: "Pride.epub" or "Austen/Pride.epub".
  * EPUBs are converted to text once, the first time they are opened (epub.inc).
  *
  * Text is UTF-8 (or Windows-1252), word-wrapped in Lato. Pages are laid out on the fly from a byte offset, so
@@ -14,7 +15,9 @@
  * Bookmarks are kept in /custom/bookmarks.txt as "offset<TAB>file name" lines.
  */
 #define BOOKS_MAX     120
-#define BOOK_NAME_MAX 96
+#define BOOK_NAME_MAX 144                  /* with its folder */
+#define BOOK_T_MAX    96                   /* a title kept for the library */
+#define BOOK_DEPTH    3                    /* folders inside folders that are looked in */
 #define RD_Y0         44
 #define RD_Y1         (VH - 78)            /* last baseline must fit above this */
 #define RD_MENU_Y     110                  /* a tap above this opens the reader menu */
@@ -53,8 +56,9 @@ static int rd_orient(void)
 #define RD_HIST       64
 
 static char (*s_books)[BOOK_NAME_MAX];
-static char (*s_titles)[BOOK_NAME_MAX];               /* shown names, same order as s_books */
+static char (*s_titles)[BOOK_T_MAX];               /* shown names, same order as s_books */
 static int s_nbooks;
+static bool s_books_more;                             /* there are more than fit */
 
 static const char s_welcome[] =
     "Welcome\n\n"
@@ -68,7 +72,8 @@ static const char s_welcome[] =
     "Pages turn with a quick partial update. Every few pages the whole screen refreshes once, with a short black "
     "flash, to clear the faint ghost that e-ink builds up. You can change how often in custom/config.txt "
     "(full_every).\n\n"
-    "Hold a finger on a word to see its meaning, if the dictionary is on the card. The menu (POWER, or a tap at the top of "
+    "Hold a finger on a word to see its meaning, if the dictionary is on the card, or to highlight the sentence. Tap an underlined link or "
+    "footnote number to follow it. Hold a picture to see it on the whole screen. The menu (POWER, or a tap at the top of "
     "the page) has search, chapters, text size and more.\n\n"
     "Adding books\n\n"
     "Choose Get books, then From your phone. Or copy .txt or .epub files into the books folder on the SD card, with a card "
@@ -114,49 +119,61 @@ static void book_title(const char *name, char *t, size_t sz)
 {
     for (int i = 0; s_titles && i < s_nbooks; i++)
         if (!strcmp(s_books[i], name)) { strlcpy(t, s_titles[i], sz); return; }
-    strlcpy(t, name, sz);
+    const char *sl = strrchr(name, '/');
+    strlcpy(t, sl ? sl + 1 : name, sz);
     char *dot = strrchr(t, '.');
     if (dot && (!strcasecmp(dot, ".txt") || !strcasecmp(dot, ".epub"))) *dot = 0;
 }
+static void books_dir(char *path, size_t sz, int depth)    /* adds the books in this folder and those in it */
+{
+    DIR *d = opendir(path);
+    if (!d) return;
+    const size_t l = strlen(path), top = strlen(BOOKS_DIR);
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        const bool dir = e->d_type == DT_DIR;
+        if (e->d_name[0] == '.' || (dir ? !depth : !ends_txt(e->d_name))) continue;
+        const size_t nl = l - top + strlen(e->d_name);     /* "/name" or "/folder/name", without the first '/' */
+        if (nl >= BOOK_NAME_MAX || l + strlen(e->d_name) + 2 > sz) { ESP_LOGW(TAG, "library: name too long, left out: %s", e->d_name); continue; }
+        if (!dir && s_nbooks >= BOOKS_MAX) { s_books_more = true; break; }
+        path[l] = '/';
+        strcpy(path + l + 1, e->d_name);
+        if (dir) books_dir(path, sz, depth - 1);
+        else strlcpy(s_books[s_nbooks++], path + top + 1, BOOK_NAME_MAX);
+        path[l] = 0;
+    }
+    closedir(d);
+}
+static void row_swap(char *a, char *b, size_t n) { while (n--) { const char t = *a; *a++ = *b; *b++ = t; } }
 static int books_scan_az(void)
 {
-    s_nbooks = 0;
+    s_nbooks = 0; s_books_more = false;
     free(s_titles); s_titles = NULL;               /* book_title() falls back to file names while scanning */
     if (!s_books) s_books = calloc(BOOKS_MAX, BOOK_NAME_MAX);
     if (!s_books || sd_mount() != ESP_OK) return -1;
-    DIR *d = opendir(BOOKS_DIR);
-    if (!d) { mkdir(BOOKS_DIR, 0775); d = opendir(BOOKS_DIR); }
-    if (!d) return -1;
-    struct dirent *e;
-    while ((e = readdir(d)) && s_nbooks < BOOKS_MAX)
-        if (e->d_type != DT_DIR && ends_txt(e->d_name) && strlen(e->d_name) < BOOK_NAME_MAX)
-            strlcpy(s_books[s_nbooks++], e->d_name, BOOK_NAME_MAX);
-    closedir(d);
+    char path[300] = BOOKS_DIR;
+    struct stat st;
+    if (stat(BOOKS_DIR, &st)) mkdir(BOOKS_DIR, 0775);
+    if (stat(BOOKS_DIR, &st)) return -1;
+    books_dir(path, sizeof(path), BOOK_DEPTH);
     if (s_nbooks == 0) {                                   /* an empty library gets a short guide to read */
         FILE *f = fopen(BOOKS_DIR "/Welcome.txt", "w");
         if (f) { fputs(s_welcome, f); fclose(f); strlcpy(s_books[s_nbooks++], "Welcome.txt", BOOK_NAME_MAX); }
     }
-    /* titles (an EPUB's own, else the file name), then sort (title, file) pairs and split them back */
-    if (!s_titles) s_titles = calloc(BOOKS_MAX, BOOK_NAME_MAX);
-    if (!s_titles) { qsort(s_books, s_nbooks, BOOK_NAME_MAX, name_cmp); return s_nbooks; }
+    /* titles (an EPUB's own, else the file name), then both lists in the titles' order */
+    char (*tt)[BOOK_T_MAX] = calloc(BOOKS_MAX, BOOK_T_MAX);
+    if (!tt) { qsort(s_books, s_nbooks, BOOK_NAME_MAX, name_cmp); return s_nbooks; }
     for (int i = 0; i < s_nbooks; i++)
-        if (!is_epub(s_books[i]) || !epub_title(s_books[i], s_titles[i], BOOK_NAME_MAX)) {
-            strlcpy(s_titles[i], s_books[i], BOOK_NAME_MAX);
-            char *dot = strrchr(s_titles[i], '.');
-            if (dot) *dot = 0;
+        if (!is_epub(s_books[i]) || !epub_title(s_books[i], tt[i], BOOK_T_MAX)) book_title(s_books[i], tt[i], BOOK_T_MAX);
+    for (int i = 0; i < s_nbooks; i++) {
+        int k = i;
+        for (int j = i + 1; j < s_nbooks; j++) {
+            const int c = strcasecmp(tt[j], tt[k]);
+            if (c < 0 || (!c && strcasecmp(s_books[j], s_books[k]) < 0)) k = j;
         }
-    char (*pair)[2 * BOOK_NAME_MAX] = malloc(s_nbooks * 2 * BOOK_NAME_MAX + 1);
-    if (!pair) { free(s_titles); s_titles = NULL; qsort(s_books, s_nbooks, BOOK_NAME_MAX, name_cmp); return s_nbooks; }
-    for (int i = 0; i < s_nbooks; i++) {
-        strlcpy(pair[i], s_titles[i], BOOK_NAME_MAX);
-        strlcpy(pair[i] + BOOK_NAME_MAX, s_books[i], BOOK_NAME_MAX);
+        if (k != i) { row_swap(tt[i], tt[k], BOOK_T_MAX); row_swap(s_books[i], s_books[k], BOOK_NAME_MAX); }
     }
-    qsort(pair, s_nbooks, 2 * BOOK_NAME_MAX, name_cmp);
-    for (int i = 0; i < s_nbooks; i++) {
-        strlcpy(s_titles[i], pair[i], BOOK_NAME_MAX);
-        strlcpy(s_books[i], pair[i] + BOOK_NAME_MAX, BOOK_NAME_MAX);
-    }
-    free(pair);
+    s_titles = tt;
     return s_nbooks;
 }
 
@@ -170,7 +187,7 @@ static void book_front(int i)                           /* moves a book to the t
     char t[BOOK_NAME_MAX];
     if (i <= 0) return;
     memcpy(t, s_books[i], BOOK_NAME_MAX); memmove(s_books[1], s_books[0], (size_t)i * BOOK_NAME_MAX); memcpy(s_books[0], t, BOOK_NAME_MAX);
-    if (s_titles) { memcpy(t, s_titles[i], BOOK_NAME_MAX); memmove(s_titles[1], s_titles[0], (size_t)i * BOOK_NAME_MAX); memcpy(s_titles[0], t, BOOK_NAME_MAX); }
+    if (s_titles) { memcpy(t, s_titles[i], BOOK_T_MAX); memmove(s_titles[1], s_titles[0], (size_t)i * BOOK_T_MAX); memcpy(s_titles[0], t, BOOK_T_MAX); }
     const int8_t p = s_bpct[i];
     memmove(s_bpct + 1, s_bpct, (size_t)i);
     s_bpct[0] = p;
@@ -264,6 +281,35 @@ static void progress_set(const char *name, long off, bool done)
     rename(PROGRESS_PATH ".tmp", PROGRESS_PATH);
 }
 
+/* Changes one book's lines in progress.txt or bookmarks.txt where they are: 'x' removes them, 'f' marks it finished,
+ * 'u' takes that back, 'm' moves the places after a new conversion (ep_moved). */
+static void lines_edit(const char *path, const char *name, char how)
+{
+    char tmp[64], line[BOOK_NAME_MAX + 24];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *in = fopen(path, "r"), *out = fopen(tmp, "w");
+    if (!out) { if (in) fclose(in); return; }
+    bool seen = false;
+    while (in && fgets(line, sizeof(line), in)) {
+        long off; bool done;
+        const char *nm = progress_line(line, &off, &done);
+        if (!nm) continue;
+        if (!strcmp(nm, name)) {
+            seen = true;
+            if (how == 'x') continue;
+            if (how == 'm') off = ep_moved(off); else done = how == 'f';
+        }
+        fprintf(out, "%ld%s\t%s\n", off, done ? "+" : "", nm);
+    }
+    if (!seen && how == 'f') fprintf(out, "0+\t%s\n", name);
+    if (in) fclose(in);
+    if (fclose(out)) { unlink(tmp); return; }
+    unlink(path);
+    rename(tmp, path);
+}
+#define BMK_PATH CUSTOM_DIR "/bookmarks.txt"
+static void positions_move(const char *name) { lines_edit(PROGRESS_PATH, name, 'm'); lines_edit(BMK_PATH, name, 'm'); }
+
 /* ---- layout ---- */
 static FILE *s_bf;
 static char s_toc[300];                              /* the open book's chapter list file, or "" */
@@ -308,15 +354,30 @@ static bool rd_space(char c) { return c == ' ' || c == '\t'; }
 static bool rd_eol(char c) { return c == '\n' || c == '\r'; }
 
 static long s_mark_a = -1, s_mark_b = -1;               /* text to underline: a search match, a word looked up */
+static bool s_mark_fill;                                /* it is being chosen: shaded too */
 static int s_mark_y;                                    /* where its first line was drawn */
 static int s_hx = -1, s_hy;                             /* set: look for the character at this point instead of drawing */
 static long s_hoff;                                    /* its text offset, or -1 */
+#define HL_MAX 200
+typedef struct { long a, b; } hl_t;
+static hl_t s_hl[HL_MAX];                              /* the open book's highlights, in text order (marks.inc) */
+static int s_nhl;
+static bool hl_at(long p)
+{
+    if (s_mark_fill && p >= s_mark_a && p < s_mark_b) return true;
+    for (int i = 0; i < s_nhl && s_hl[i].a <= p; i++) if (p < s_hl[i].b) return true;
+    return false;
+}
+#include "pics.inc"
+#include "stats.inc"
 
 /* Lays out one page starting at byte offset off; draws it if draw is set. Returns the offset of the first
  * byte that didn't fit (== s_bsize at the end of the book). Each line is measured first, then drawn, because a
  * centred one needs its width; its style at the first character decides its height, side and margins. */
 static long rd_layout(long off, bool draw)
 {
+    s_npg = 0;
+    if (draw) lk_load(off);
     if (off >= s_bsize) return s_bsize;
     fseek(s_bf, off, SEEK_SET);
     const int n = (int)fread(s_rbuf, 1, RD_BUF - 1, s_bf);
@@ -329,6 +390,25 @@ static long rd_layout(long off, bool draw)
     int nl_count = 0;
     for (;;) {
         if (i >= n) return at_eof ? s_bsize : off + (i > 0 ? i : n);
+        if ((uint8_t)s_rbuf[i] == 0xEF && !memcmp(s_rbuf + i, PIC_CHAR, 3)) {      /* a picture, in the middle */
+            pic_t p;
+            const int k = pic_find(off + i, &p);
+            int w = 0, h = 0;
+            if (k >= 0) pic_size(&p, s_rot != 0, &w, &h);
+            if (!first) y += RD_PARA_GAP;
+            if (!first && y + h > RD_Y1 + 14) return off + i;
+            if (k >= 0) {
+                if (s_npg < PG_PICS) { s_pg[s_npg].k = k; s_pg[s_npg].x = (VW - w) / 2; s_pg[s_npg].y = y; s_pg[s_npg].w = w; s_pg[s_npg++].h = h; }
+                if (draw) pic_draw(k, s_rot != 0, (VW - w) / 2, y, w, h);
+                y += h + RD_PARA_GAP;
+            }
+            i += 3;
+            para_end = true; nl_count = 0;
+            while (i < n && (rd_eol(s_rbuf[i]) || rd_space(s_rbuf[i]))) i++;
+            if (i >= n && at_eof) return s_bsize;
+            first = false;
+            continue;
+        }
         /* the line's own look */
         const uint8_t st = fm_at(off + i);
         const font_t *lf = rd_font((uint8_t)(st & ~ST_I));
@@ -374,6 +454,19 @@ static long rd_layout(long off, bool draw)
         }
         if (draw || (s_hx >= 0 && s_hy >= y && s_hy < y + lh)) {
             int xx = RD_X0 + in + (st & ST_CENTER ? (maxw - w) / 2 : st & ST_RIGHT ? maxw - w : 0);
+            bool shade = false;
+            for (int k = a; draw && k < z && !shade; k++) shade = hl_at(off + k);
+            for (int k = a, sx = xx; shade && k < z; ) {       /* highlights go under the letters */
+                const bool hl = hl_at(off + k);
+                const int k0 = k;
+                int cw;
+                if (s_rbuf[k] == '\r') { k++; continue; }
+                if (rd_space(s_rbuf[k])) { cw = k > a ? space : 0; while (k < z && rd_space(s_rbuf[k])) k++; }
+                else { const char *p = s_rbuf + k; cw = font_cp_width(rd_font(fm_at(off + k)), utf8_next(&p)); k = (int)(p - s_rbuf); }
+                if (hl && (k0 == a || !rd_space(s_rbuf[k0]) || hl_at(off + k))) fb_rect(sx, y + 2, cw, lh - 2, L_LIGHT);
+                sx += cw;
+            }
+            int lk = 0;
             for (int k = a; k < z; ) {
                 if (s_rbuf[k] == '\r') { k++; continue; }
                 if (rd_space(s_rbuf[k])) { if (k > a) xx += space; while (k < z && rd_space(s_rbuf[k])) k++; continue; }
@@ -384,6 +477,8 @@ static long rd_layout(long off, bool draw)
                 if (!draw) { if (s_hx >= xx && s_hx < xx + cw) s_hoff = off + k; }
                 else {
                     font_draw_cp(f, xx, y + lf->ascent, c, 3);
+                    while (lk < s_nlk && (long)s_lk[lk].b <= off + k) lk++;
+                    if (lk < s_nlk && (long)s_lk[lk].a <= off + k) { fb_rect(xx, y + lf->ascent + 6, cw, 2, L_DARK); lk_mark(lk, xx, y, cw, lh); }
                     if (off + k == s_mark_a) s_mark_y = y;
                     if (off + k >= s_mark_a && off + k < s_mark_b) fb_rect(xx, y + lf->ascent + 6, cw, 3, L_BLACK);
                 }
@@ -434,8 +529,17 @@ static long rd_prev(long cur)
 static int bmk_list(const char *name, long *out, int max);
 static long s_bm[40];                                      /* this book's bookmarks, for the page ribbon */
 static int s_nbm;
+static int32_t *s_choff;                                   /* where this book's chapters start */
+static int s_nch, s_nback;                                 /* s_nback: links followed that can be gone back from */
+static long rd_chap_end(long off)                          /* where the chapter ends; 0 if the book has no list */
+{
+    for (int i = 0; i < s_nch; i++) if (s_choff[i] > off) return s_choff[i];
+    return s_nch ? s_bsize : 0;
+}
 static void rd_draw(const char *name, long off, long *next)
 {
+    if (s_pn) { rd_layout(off, false); pic_ready(); if (s_fatal != ESP_OK) return; }
+    s_pg_new = false;
     fb_fill(L_WHITE);
     *next = rd_layout(off, true);
     for (int i = 0; i < s_nbm; i++)
@@ -451,12 +555,24 @@ static void rd_draw(const char *name, long off, long *next)
     snprintf(p, sizeof(p), "%d%%", pct);
     fb_rect(RD_X0, VH - 56, RD_X1 - RD_X0, 2, L_LIGHT);
     fb_rect(RD_X0, VH - 58, (RD_X1 - RD_X0) * pct / 100, 6, L_DARK);
-    font_text(&font_small, RD_X0, VH - 16, t, 2, RD_X1 - RD_X0 - 90);
     font_text_r(&font_small, RD_X1, VH - 16, p, 3);
+    int right = RD_X1 - font_width(&font_small, p) - 24;
+    const long ce = rd_chap_end(off), left = pct < 100 && cfg_int("read_left", 1) ? rs_left((ce ? ce : s_bsize) - off) : -1;
+    if (left >= 30) {
+        char l[24], s[48];
+        rs_time(left, l, sizeof(l));
+        snprintf(s, sizeof(s), "%s left in %s", l, ce ? "chapter" : "book");
+        font_text_r(&font_small, right, VH - 16, s, 2);
+        right -= font_width(&font_small, s) + 24;
+    }
+    if (s_nback) {                                         /* after a link: the way back */
+        fb_rect(RD_X0 - 6, VH - 62, 176, 60, L_WHITE);
+        fb_frame(RD_X0 - 6, VH - 60, 170, 56, 3, L_BLACK);
+        font_text_c(&font_small, RD_X0 + 79, VH - 23, "Back", 3);
+    } else font_text(&font_small, RD_X0, VH - 16, t, 2, right - RD_X0);
 }
 
 /* ---- bookmarks: lines "offset<TAB>file name" ---- */
-#define BMK_PATH CUSTOM_DIR "/bookmarks.txt"
 #define BMK_MAX  40
 static int bmk_list(const char *name, long *out, int max)
 {
@@ -537,6 +653,7 @@ static long rd_align(long off)
 static const char *s_kb_ok;
 static bool edit_text_ex(const char *label, const char *hint, const char *start, char *out, size_t outsz, bool trim);
 #include "lookup.inc"
+#include "marks.inc"
 
 /* ---- "Go to" screen: a bar to tap and -10/-1/+1/+10 buttons. Returns the percentage, or -1. ---- */
 #define GO_BAR_Y 330
@@ -678,12 +795,12 @@ static long rd_chapters(long off)
 #define BL_Y0  120
 #define BL_IH  100
 #define BL_PER 10
-static void draw_bmks(const long *b, int n, int page)
+static void draw_bmks(const long *b, int n, int page, bool hl)
 {
-    draw_header("Bookmarks");
+    draw_header(hl ? "Highlights" : "Bookmarks");
     if (!n) {
-        font_text_c(&font_body, SCR_W / 2, 400, "No bookmarks in this book yet.", 3);
-        font_text_c(&font_small, SCR_W / 2, 460, "\"Add bookmark here\" in the reader menu adds one.", 2);
+        font_text_c(&font_body, SCR_W / 2, 400, hl ? "No highlights in this book yet." : "No bookmarks in this book yet.", 3);
+        font_text_c(&font_small, SCR_W / 2, 460, hl ? "Hold a word on the page, then choose Highlight." : "\"Add bookmark here\" in the reader menu adds one.", 2);
     }
     for (int i = page * BL_PER; i < n && i < (page + 1) * BL_PER; i++) {
         const int y = BL_Y0 + (i % BL_PER) * BL_IH;
@@ -701,35 +818,41 @@ static void draw_bmks(const long *b, int n, int page)
     else strlcpy(f, "Tap one to go there, X to delete    POWER: back", sizeof(f));
     draw_footer(f);
 }
-static long rd_bookmarks(const char *name)
+static int rd_marks_get(const char *name, long *b, bool hl)
 {
-    long b[BMK_MAX];
-    int n = bmk_list(name, b, BMK_MAX), page = 0;
-    draw_bmks(b, n, page);
+    if (!hl) return bmk_list(name, b, BMK_MAX);
+    for (int i = 0; i < s_nhl; i++) b[i] = s_hl[i].a;
+    return s_nhl;
+}
+static long rd_bookmarks(const char *name, bool hl)
+{
+    long b[HL_MAX];
+    int n = rd_marks_get(name, b, hl), page = 0;
+    draw_bmks(b, n, page, hl);
     show_full();
     while (s_fatal == ESP_OK) {
         const event_t e = wait_event(-1);
         if (e.type == EV_HOME || e.type == EV_SELECT) return -1;
         const int np = n ? (n + BL_PER - 1) / BL_PER : 1;
-        if (e.type == EV_NEXT || e.type == EV_SWIPE_L || e.type == EV_DOWN) { if (np > 1) { page = (page + 1) % np; draw_bmks(b, n, page); show_full(); } continue; }
-        if (e.type == EV_PREV || e.type == EV_SWIPE_R || e.type == EV_UP) { if (np > 1) { page = (page + np - 1) % np; draw_bmks(b, n, page); show_full(); } continue; }
+        if (e.type == EV_NEXT || e.type == EV_SWIPE_L || e.type == EV_DOWN) { if (np > 1) { page = (page + 1) % np; draw_bmks(b, n, page, hl); show_full(); } continue; }
+        if (e.type == EV_PREV || e.type == EV_SWIPE_R || e.type == EV_UP) { if (np > 1) { page = (page + np - 1) % np; draw_bmks(b, n, page, hl); show_full(); } continue; }
         if (e.type != EV_TAP || e.y < BL_Y0) continue;
         const int i = page * BL_PER + (e.y - BL_Y0) / BL_IH;
         if ((e.y - BL_Y0) / BL_IH >= BL_PER || i >= n) continue;
         if (e.x < SCR_W - 120) return b[i];
-        bmk_edit(name, b[i], false);
-        n = bmk_list(name, b, BMK_MAX);
+        if (hl) hl_del(name, b[i]); else bmk_edit(name, b[i], false);
+        n = rd_marks_get(name, b, hl);
         if (page * BL_PER >= n && page > 0) page--;
-        if (pu_begin_all(0, 0, SCR_W, SCR_H)) { draw_bmks(b, n, page); show_partial_now(); }
-        else { draw_bmks(b, n, page); show_full(); }
+        if (pu_begin_all(0, 0, SCR_W, SCR_H)) { draw_bmks(b, n, page, hl); show_partial_now(); }
+        else { draw_bmks(b, n, page, hl); show_full(); }
     }
     return -1;
 }
 
 /* ---- reader menu ---- */
-enum { RM_BACK, RM_CHAPTERS, RM_SEARCH, RM_DICT, RM_SIZE, RM_MARGINS, RM_ORIENT, RM_GOTO, RM_BMK_ADD, RM_BMKS, RM_LIGHT, RM_LIBRARY, RM_N };
+enum { RM_BACK, RM_CHAPTERS, RM_SEARCH, RM_DICT, RM_SIZE, RM_MARGINS, RM_ORIENT, RM_GOTO, RM_BMK_ADD, RM_BMKS, RM_HLS, RM_STATS, RM_LIGHT, RM_LIBRARY, RM_N };
 #define RM_Y0 120
-#define RM_IH 82
+#define RM_IH 70
 static void draw_rmenu(const char *name, long off, int sel, const char *note)
 {
     char t[BOOK_NAME_MAX];
@@ -752,12 +875,14 @@ static void draw_rmenu(const char *name, long off, int sel, const char *note)
     snprintf(v[RM_DICT], 64, "Dictionary");
     snprintf(v[RM_BMK_ADD], 64, here ? "Remove the bookmark on this page" : "Add bookmark here");
     snprintf(v[RM_BMKS], 64, "Bookmarks (%d)", nb);
+    snprintf(v[RM_HLS], 64, "Highlights (%d)", s_nhl);
+    snprintf(v[RM_STATS], 64, "Reading stats");
     if (s_fl_bright > 0) snprintf(v[RM_LIGHT], 64, "Front light: %d%%", s_fl_bright); else snprintf(v[RM_LIGHT], 64, "Front light: off");
     snprintf(v[RM_LIBRARY], 64, "Close the book");
     for (int i = 0; i < RM_N; i++) {
         const int y = RM_Y0 + i * RM_IH;
-        if (i == sel) { fb_rect(22, y + 6, SCR_W - 44, RM_IH - 12, L_LIGHT); fb_frame(22, y + 6, SCR_W - 44, RM_IH - 12, 3, L_BLACK); }
-        font_text(&font_title, 50, y + 57, v[i], 3, SCR_W - 100);
+        if (i == sel) { fb_rect(22, y + 3, SCR_W - 44, RM_IH - 6, L_LIGHT); fb_frame(22, y + 3, SCR_W - 44, RM_IH - 6, 3, L_BLACK); }
+        font_text(&font_title, 50, y + 50, v[i], 3, SCR_W - 100);
     }
     if (note) font_text_c(&font_body, SCR_W / 2, RM_Y0 + RM_N * RM_IH + 42, note, 3);
     draw_footer("VOL+ / VOL-: move    POWER or tap: choose    HOME: close");
@@ -842,9 +967,17 @@ static long rd_menu(const char *name, long off)
             else { bmk_edit(name, off, !here); note = here ? "Bookmark removed" : "Bookmark added"; }
             break;
         }
-        case RM_BMKS: {
-            const long to_off = rd_bookmarks(name);
-            if (to_off >= 0) { s_nhist = 0; return to_off; }
+        case RM_STATS: {
+            char t[BOOK_NAME_MAX];
+            rs_save(name);
+            book_title(name, t, sizeof(t));
+            rs_screen(name, t, off, s_bsize, rd_chap_end(off));
+            full = true;
+            continue;
+        }
+        case RM_BMKS: case RM_HLS: {
+            const long to_off = rd_bookmarks(name, act == RM_HLS);
+            if (to_off >= 0) { s_nhist = 0; return act == RM_HLS ? sr_page(to_off) : to_off; }
             full = true;
             continue;
         }
@@ -903,6 +1036,20 @@ static void app_read(const char *name)
     s_nbm = bmk_list(name, s_bm, 40);
     long off = progress_get(name), next;
     if (off < 0 || off >= s_bsize) off = 0;
+    bk_clear();
+    s_pg_new = true;
+    if (is_epub(name)) {
+        char src[300];
+        snprintf(src, sizeof(src), "%s/%s", BOOKS_DIR, name);
+        pics_open(src, path);
+        chap_t *c = malloc(CH_MAX * sizeof(chap_t));
+        s_choff = malloc(CH_MAX * sizeof(int32_t));
+        s_nch = c && s_choff ? ch_load(c, CH_MAX) : 0;
+        for (int i = 0; i < s_nch; i++) s_choff[i] = (int32_t)c[i].off;
+        free(c);
+    }
+    hl_load(name);
+    rs_load(name);
     s_nhist = 0;
     const int full_every = cfg_int("full_every", 8);
     int turns = 0;
@@ -921,16 +1068,28 @@ static void app_read(const char *name)
             continue;
         }
         if (e.type == EV_TIMER) continue;
-        if (e.type == EV_HOLD) {                           /* a word's meaning, in a box over the page */
+        if (e.type == EV_HOLD) {                           /* a picture on the whole screen, or a word's meaning in a box */
+            int pk = -1;
+            for (int i = 0; i < s_npg; i++) if (e.x >= s_pg[i].x && e.x < s_pg[i].x + s_pg[i].w && e.y >= s_pg[i].y && e.y < s_pg[i].y + s_pg[i].h) pk = s_pg[i].k;
+            if (pk >= 0) {
+                pic_view(pk);
+                if (s_fatal != ESP_OK) break;
+                rd_draw(name, off, &next);
+                show_full();
+                turns = 0;
+                continue;
+            }
             char w[DC_WORD * 2];
             long a, b;
             if (!rd_word_at(off, e.x, e.y, w, sizeof(w), &a, &b)) continue;
             const long ma = s_mark_a, mb = s_mark_b;
             s_mark_a = a; s_mark_b = b;
             rd_draw(name, off, &next);
+            s_db_more = true;
             dict_box(w, e.y);
             if (pu_begin_all(0, 0, VW, VH)) show_partial_now(); else show_full();
-            while (rd_wait(false, &turned).type == EV_TIMER) {       /* any press closes it */
+            event_t c;
+            while ((c = rd_wait(false, &turned)).type == EV_TIMER || turned) {       /* any press closes it */
                 if (!turned) continue;
                 /* the page the other way up holds more or less text: go on to the one with the word */
                 for (long nx; (nx = rd_layout(off, false)) <= a && nx < s_bsize; ) off = nx;
@@ -939,12 +1098,55 @@ static void app_read(const char *name)
                 show_full();
                 turns = 0;
             }
+            s_db_more = false;
+            if (c.type == EV_TAP && db_hit(c.x, c.y)) rd_choose(name, &off, &next, a, b);
+            if (s_fatal != ESP_OK) break;
             s_mark_a = ma; s_mark_b = mb;
             rd_draw(name, off, &next);
             turns += 2;
             if (s_partials_since_full >= full_every + 2) show_full();
             else if (pu_begin_all(0, 0, VW, VH)) show_partial_now();
             else show_full();
+            continue;
+        }
+        long jump = -1;
+        const int lk = e.type == EV_TAP ? lk_hit(e.x, e.y) : -1;
+        if (s_nback && (e.type == EV_HOME || (e.type == EV_TAP && e.y >= VH - 76 && e.x < VW / 2))) {
+            jump = s_back[--s_nback];                      /* back from a link */
+            if (!s_nback) bk_clear();
+        } else if (lk >= 0) {
+            const lnk_t l = s_lk[lk];
+            const bool note = lk_note(&l);
+            bool go = true;
+            if (note && (long)l.to > off) {                /* a note: shown over the page */
+                rd_draw(name, off, &next);
+                nt_box((long)l.to, e.y);
+                rd_show_part();
+                event_t c;
+                while ((c = wait_event(-1)).type == EV_TIMER || c.type == EV_NONE) { }
+                go = c.type == EV_TAP && db_hit(c.x, c.y);
+                if (!go) jump = off;
+            }
+            if (go) {
+                if (note && s_nback && (long)l.to < off) { jump = s_back[--s_nback]; if (!s_nback) bk_clear(); }     /* the note's own way back */
+                else {
+                    if (s_nback == BK_MAX) { memmove(s_back, s_back + 1, sizeof(long) * (BK_MAX - 1)); s_nback--; }
+                    if (!s_nback) s_away = note;
+                    s_back[s_nback++] = off;
+                    s_back_turns = 0;
+                    jump = lk_page((long)l.to);
+                }
+            }
+        }
+        if (jump >= 0) {
+            rs_page(0, 60);
+            if (jump != off) s_nhist = 0;
+            off = jump;
+            s_mark_a = s_mark_b = -1;
+            rd_draw(name, off, &next);
+            turns += 2;
+            if (s_partials_since_full >= full_every + 2) show_full(); else rd_show_part();
+            if (!s_away) progress_set(name, off, next >= s_bsize);
             continue;
         }
         int dir = 0;
@@ -960,10 +1162,13 @@ static void app_read(const char *name)
         if (dir == 2) {                                    /* the menu */
             s_rot = 0;
             rd_style();
+            rs_page(0, 60);
             const long to = rd_menu(name, off);
+            s_rs_t = esp_timer_get_time();
             s_rot = rd_orient();
             rd_style();
             if (to < 0) goto out;
+            if (to != off) bk_clear();
             off = to;
             s_nbm = bmk_list(name, s_bm, 40);
             rd_draw(name, off, &next);
@@ -972,6 +1177,9 @@ static void app_read(const char *name)
             turns = 0;
             continue;
         }
+        rs_page(dir > 0 && next < s_bsize ? next - off : 0, 180);
+        if (s_rs_new.pages >= 5) rs_save(name);
+        if (s_nback && ++s_back_turns >= 4) bk_clear();    /* reading on from there */
         long to;
         if (dir > 0) {
             if (next >= s_bsize) continue;                 /* last page */
@@ -988,13 +1196,18 @@ static void app_read(const char *name)
         if (++turns % full_every == 0) show_full();
         else if (pu_begin_all(0, 0, VW, VH)) show_partial_now();
         else show_full();
-        progress_set(name, off, next >= s_bsize);
+        if (!s_away) progress_set(name, off, next >= s_bsize);
     }
 out:
+    rs_page(next >= s_bsize ? s_bsize - off : 0, 60);
+    rs_save(name);
     s_rot = 0;
     s_mark_a = s_mark_b = -1;
     accel_on(false);
-    progress_set(name, off, next >= s_bsize);
+    if (s_away) progress_set(name, s_back[0], false); else progress_set(name, off, next >= s_bsize);
+    bk_clear();
+    pics_close();
+    free(s_choff); s_choff = NULL; s_nch = 0; s_nhl = 0;
     free(s_rbuf); s_rbuf = NULL;
     if (s_ff) fclose(s_ff);
     s_ff = NULL;
@@ -1003,12 +1216,173 @@ out:
 }
 
 /* ---- library ---- */
+/* A page about one book: what can be done with it. Returns 'o' to open it, 'c' if the library changed, else 0. */
+enum { BP_OPEN, BP_DONE, BP_OVER, BP_STATS, BP_DEL, BP_N };
+#define BP_Y0 480
+#define BP_IH 96
+static void book_forget(const char *name)                  /* deletes a book and what was made from it */
+{
+    char p[300], q[300];
+    const bool conv = is_epub(name) && epub_text_path(name, p, sizeof(p));
+    static const char *const ext[] = { ".toc", ".fmt", ".cov", ".pic", ".pix", ".lnk", ".thm" };
+    for (size_t i = 0; conv && i < sizeof(ext) / sizeof(ext[0]); i++) { epub_side_path(p, ext[i], q, sizeof(q)); unlink(q); }
+    if (conv) unlink(p);
+    snprintf(p, sizeof(p), "%s/%s", BOOKS_DIR, name);
+    const bool ok = unlink(p) == 0;
+    sdlog("library: a book was deleted%s", ok ? "" : ", but its file couldn't be");
+    if (!ok) return;
+    lines_edit(PROGRESS_PATH, name, 'x');
+    lines_edit(BMK_PATH, name, 'x');
+}
+static void draw_book(int i, int sel, bool ask)
+{
+    char s[160], t[40], p[300];
+    const char *nm = s_books[i];
+    struct stat st;
+    draw_header(ask ? "Delete this book?" : "Book");
+    int y = 170;
+    book_title(nm, s, sizeof(s));
+    y += 50 * tx_wrap(&font_b38, 44, y, SCR_W - 88, 50, 2, s, true);
+    snprintf(p, sizeof(p), "%s/%s", BOOKS_DIR, nm);
+    y += 34 * tx_wrap(&font_small, 44, y, SCR_W - 88, 34, 2, nm, true) + 6;
+    const long kb = stat(p, &st) ? 0 : (long)((st.st_size + 1023) / 1024);
+    if (kb > 1024) snprintf(s, sizeof(s), "%ld.%ld MB", kb / 1024, kb % 1024 * 10 / 1024); else snprintf(s, sizeof(s), "%ld KB", kb);
+    const size_t k = strlen(s);
+    const int pc = s_bpct[i];
+    if (pc == PCT_DONE) strlcpy(s + k, "    Finished", sizeof(s) - k);
+    else if (pc == PCT_NEW) strlcpy(s + k, "    Not opened yet", sizeof(s) - k);
+    else snprintf(s + k, sizeof(s) - k, "    %d%% read", pc);
+    if (s_rs_book.secs) { const size_t j = strlen(s); rs_time(s_rs_book.secs, t, sizeof(t)); snprintf(s + j, sizeof(s) - j, " in %s", t); }
+    font_text(&font_small, 44, y, s, 2, SCR_W - 88);
+    const char *lab[BP_N] = { pc == PCT_NEW || pc == PCT_DONE ? "Open" : "Go on reading", pc == PCT_DONE ? "Mark as not finished" : "Mark as finished",
+                              "Start over", "Reading stats", "Delete..." };
+    if (ask) { lab[0] = "Keep it"; lab[1] = "Delete it"; }
+    for (int j = 0; j < (ask ? 2 : BP_N); j++) {
+        const int y0 = BP_Y0 + j * BP_IH;
+        if (j == sel) fb_rect(30, y0 + 6, SCR_W - 60, BP_IH - 12, L_LIGHT);
+        fb_frame(30, y0 + 6, SCR_W - 60, BP_IH - 12, j == sel ? 4 : 2, L_BLACK);
+        font_text(&font_title, 56, y0 + 63, lab[j], 3, SCR_W - 110);
+    }
+    if (ask) tx_wrap(&font_small, 44, BP_Y0 + 2 * BP_IH + 60, SCR_W - 88, 36, 4,
+                     "The file is removed from the SD card for good, with its bookmarks and your place in it. Your highlights stay in the \"highlights\" folder.", true);
+    draw_footer("VOL+ / VOL-: move    POWER or tap: choose    HOME: back");
+}
+static int book_page(int i)
+{
+    char nm[BOOK_NAME_MAX], t[BOOK_NAME_MAX];
+    int sel = 0;
+    bool ask = false, full = true, changed = false;
+    strlcpy(nm, s_books[i], sizeof(nm));
+    rs_load(nm);
+    for (;;) {
+        draw_book(i, sel, ask);
+        if (full) show_full(); else partial_show();
+        full = true;
+        if (s_fatal != ESP_OK) return 0;
+        const event_t e = wait_event(-1);
+        const int n = ask ? 2 : BP_N;
+        int act = -1;
+        if (e.type == EV_HOME) { if (!ask) return changed ? 'c' : 0; ask = false; sel = 0; continue; }
+        if (e.type == EV_SELECT) act = sel;
+        else if (e.type == EV_TAP && e.y >= BP_Y0 && (e.y - BP_Y0) / BP_IH < n) act = (e.y - BP_Y0) / BP_IH;
+        else {
+            const int d = e.type == EV_UP || e.type == EV_PREV ? n - 1 : e.type == EV_DOWN || e.type == EV_NEXT ? 1 : 0;
+            partial_prepare(26, BP_Y0, SCR_W - 52, n * BP_IH);
+            sel = (sel + d) % n;
+            full = false;
+            continue;
+        }
+        if (ask) {
+            if (act == 1) { book_forget(nm); return 'c'; }
+            ask = false; sel = 0;
+            continue;
+        }
+        sel = act;
+        switch (act) {
+        case BP_OPEN: return 'o';
+        case BP_DONE: {
+            const bool done = s_bpct[i] == PCT_DONE;
+            lines_edit(PROGRESS_PATH, nm, done ? 'u' : 'f');
+            s_bpct[i] = done ? (int8_t)book_pct(nm, progress_get(nm), false) : PCT_DONE;
+            changed = true;
+            break;
+        }
+        case BP_OVER: lines_edit(PROGRESS_PATH, nm, 'x'); s_bpct[i] = PCT_NEW; changed = true; break;
+        case BP_STATS: {
+            char p[300] = "";
+            struct stat st;
+            if (is_epub(nm)) epub_text_path(nm, p, sizeof(p)); else snprintf(p, sizeof(p), "%s/%s", BOOKS_DIR, nm);
+            const long size = p[0] && !stat(p, &st) ? (long)st.st_size : 0, off = s_bpct[i] == PCT_DONE ? size : progress_get(nm);
+            book_title(nm, t, sizeof(t));
+            rs_screen(nm, t, off, size, 0);
+            break;
+        }
+        case BP_DEL: ask = true; sel = 0; break;
+        }
+    }
+}
+
 static int books_scan(void) { const int n = books_scan_az(); if (n > 0) books_by_recent(); return n; }
-#define LIB_Y0   120
-#define LIB_IH   96
-#define LIB_PER  10
+/* The library is shown as covers, 3 x 3 on a page, or as a list, 10 on a page (the "library" setting). The small covers
+ * are made the first time their page is seen: the page comes up at once with plain ones, and they are filled in row by
+ * row while it waits for input. */
+static bool s_lib_cov;
+#define LIB_Y0   (s_lib_cov ? 106 : 120)
+#define LIB_IH   (s_lib_cov ? 350 : 96)
+#define LIB_COLS (s_lib_cov ? 3 : 1)
+#define LIB_PER  (s_lib_cov ? 9 : 10)
+#define LIB_X0   18                        /* of the covers */
+#define LIB_CW   216
+#define THM_W    188
+#define THM_H    262
+static uint16_t s_lib_todo;                            /* covers still to be made for this page, one bit each */
+static bool s_lib_nomake;                              /* making one failed for now: not again until Books is opened anew */
+static int lib_at(int x, int y, int sel)                   /* the book under a finger, or -1 */
+{
+    const int r = (y - LIB_Y0) / LIB_IH, c = s_lib_cov ? (x < LIB_X0 ? 0 : (x - LIB_X0) / LIB_CW) : 0;
+    const int i = sel / LIB_PER * LIB_PER + r * LIB_COLS + (c >= LIB_COLS ? LIB_COLS - 1 : c);
+    return y >= LIB_Y0 && r < LIB_PER / LIB_COLS && i < s_nbooks ? i : -1;
+}
+static bool thm_path(int i, char *p, size_t sz)
+{
+    char t[300];
+    if (!is_epub(s_books[i]) || !epub_text_path(s_books[i], t, sizeof(t))) return false;
+    epub_side_path(t, ".thm", p, sz);
+    return true;
+}
+static void lib_cover(int i, bool sel)
+{
+    const int k = i % LIB_PER, cx = LIB_X0 + k % 3 * LIB_CW, cy = LIB_Y0 + k / 3 * LIB_IH, x = cx + 14, y = cy + 14;
+    char t[BOOK_NAME_MAX], p[300];
+    fb_rect(cx, cy, LIB_CW, LIB_IH, sel ? L_LIGHT : L_WHITE);
+    if (sel) fb_frame(cx, cy + 2, LIB_CW, LIB_IH - 4, 4, L_BLACK);
+    book_title(s_books[i], t, sizeof(t));
+    int at[4] = { x, y, THM_W, THM_H };
+    struct stat st;
+    const bool epub = thm_path(i, p, sizeof(p)), made = epub && !stat(p, &st);
+    if (epub && !made && !s_lib_nomake) s_lib_todo |= (uint16_t)(1 << k); else s_lib_todo &= (uint16_t)~(1 << k);
+    if (made && st.st_size > 8 && cover_put(p, x, y, THM_W, THM_H, false, at)) fb_frame(at[0], at[1], at[2], at[3], 1, L_BLACK);
+    else {                                                 /* a plain cover with the title on it */
+        at[0] = x; at[1] = y; at[2] = THM_W; at[3] = THM_H;
+        fb_rect(x, y, THM_W, THM_H, L_WHITE);
+        fb_frame(x, y, THM_W, THM_H, 2, L_BLACK);
+        fb_frame(x + 7, y + 7, THM_W - 14, THM_H - 14, 1, L_DARK);
+        tx_wrap(&font_b24, x + 18, y + 54, THM_W - 36, 32, 6, t, true);
+    }
+    const int pc = s_bpct[i];
+    if (pc != PCT_NEW) {                                   /* how far, on the cover's lower corner */
+        char v[16];
+        if (pc == PCT_DONE) strlcpy(v, "Finished", sizeof(v)); else snprintf(v, sizeof(v), "%d%%", pc);
+        const int w = font_width(&font_small, v) + 18, bx = at[0] + at[2] > x + w ? at[0] + at[2] - w : x;
+        fb_rect(bx, y + THM_H - 36, w, 36, L_WHITE);
+        fb_frame(bx, y + THM_H - 36, w, 36, 2, L_BLACK);
+        font_text(&font_small, bx + 9, y + THM_H - 10, v, 3, 0);
+    }
+    tx_wrap(&font_small, x, y + THM_H + 28, THM_W, 28, 2, t, true);
+}
 static void lib_item(int i, bool sel)
 {
+    if (s_lib_cov) { lib_cover(i, sel); return; }
     const int y = LIB_Y0 + (i % LIB_PER) * LIB_IH;
     if (sel) { fb_rect(20, y + 6, SCR_W - 40, LIB_IH - 12, L_LIGHT); fb_frame(20, y + 6, SCR_W - 40, LIB_IH - 12, 3, L_BLACK); }
     char t[BOOK_NAME_MAX];
@@ -1039,20 +1413,49 @@ static void lib_draw(int sel)
         return;
     }
     const int page = sel / LIB_PER;
+    s_lib_todo = 0;
     for (int i = page * LIB_PER; i < s_nbooks && i < (page + 1) * LIB_PER; i++) lib_item(i, i == sel);
-    char f[48];
-    snprintf(f, sizeof(f), "Page %d of %d", page + 1, (s_nbooks + LIB_PER - 1) / LIB_PER);
+    char f[96];
+    if (s_lib_todo) snprintf(f, sizeof(f), "Page %d of %d    Making the covers...", page + 1, (s_nbooks + LIB_PER - 1) / LIB_PER);
+    else snprintf(f, sizeof(f), "Page %d of %d%s    Hold a book for more", page + 1, (s_nbooks + LIB_PER - 1) / LIB_PER, s_books_more ? " (first 120 books)" : "");
     draw_footer(f);
+}
+static bool lib_make(int sel)                              /* makes the page's next missing cover; true if its row is complete */
+{
+    int k = 0;
+    while (!(s_lib_todo >> k & 1)) k++;
+    const int i = sel / LIB_PER * LIB_PER + k;
+    char p[300];
+    s_busy = true;
+    if (!thm_path(i, p, sizeof(p)) || !epub_thumb(s_books[i], p, THM_W, THM_H)) { s_lib_nomake = true; s_lib_todo = 0; }
+    s_busy = false;
+    s_lib_todo &= (uint16_t)~(1 << k);
+    return !s_lib_todo || !(s_lib_todo >> (k / 3 * 3) & 7);
 }
 static void app_books(void)
 {
+    s_lib_cov = strcmp(cfg_get("library", "covers"), "list") != 0;
+    s_lib_nomake = false; s_lib_todo = 0;
     books_scan();
     if (s_fatal != ESP_OK) return;
-    int sel = 0;
+    int sel = 0, row = -1;                                 /* the first row with new covers that aren't on the screen yet */
     lib_draw(sel);
     show_full();
     while (s_fatal == ESP_OK) {
-        const event_t e = wait_event(-1);
+        const event_t e = wait_event_hold(s_lib_todo ? 60 : -1);
+        if (e.type == EV_TIMER && s_lib_todo) {
+            const int r = s_lib_todo & 7 ? 0 : s_lib_todo & 0x38 ? 1 : 2;
+            if (row < 0) row = r;
+            if (!lib_make(sel)) continue;                  /* from here to lib_draw() the framebuffer holds nothing */
+            if (s_fatal != ESP_OK) return;
+            lib_draw(sel);
+            const int y0 = LIB_Y0 + row * LIB_IH, y1 = s_lib_todo ? LIB_Y0 + (r + 1) * LIB_IH : SCR_H;
+            if (pu_begin_all(0, y0, SCR_W, y1 - y0)) show_partial_now(); else show_full();
+            row = -1;
+            continue;
+        }
+        bool stale = row >= 0;                       /* interrupted within a row */
+        row = -1;
         if (e.type == EV_HOME || (s_nbooks <= 0 && e.type != EV_NONE)) return;
         int open = -1, to = sel;
         switch (e.type) {
@@ -1062,8 +1465,20 @@ static void app_books(void)
         case EV_PREV: case EV_SWIPE_R: to = sel >= LIB_PER ? (sel / LIB_PER - 1) * LIB_PER : 0; break;
         case EV_SELECT: open = sel; break;
         case EV_TAP: {
-            const int k = (e.y - LIB_Y0) / LIB_IH, i = sel / LIB_PER * LIB_PER + k;
-            if (e.y >= LIB_Y0 && k < LIB_PER && i < s_nbooks) open = i;
+            open = lib_at(e.x, e.y, sel);
+            break;
+        }
+        case EV_HOLD: {
+            const int i = lib_at(e.x, e.y, sel);
+            if (i < 0) break;
+            stale = false;                                 /* it is all redrawn after this */
+            const int r = book_page(i);
+            if (s_fatal != ESP_OK) return;
+            to = sel = i;
+            if (r == 'o') { open = i; break; }
+            if (r == 'c') { books_scan(); if (s_fatal != ESP_OK) return; to = sel = i < s_nbooks ? i : s_nbooks > 0 ? s_nbooks - 1 : 0; }
+            lib_draw(sel);
+            show_full();
             break;
         }
         default: break;
@@ -1084,13 +1499,14 @@ static void app_books(void)
             show_full();
             continue;
         }
-        if (to == sel) continue;
-        if (to / LIB_PER == sel / LIB_PER) {               /* same page: partial update of the two rows */
-            const int a = to % LIB_PER < sel % LIB_PER ? to % LIB_PER : sel % LIB_PER;
-            const int b = to % LIB_PER > sel % LIB_PER ? to % LIB_PER : sel % LIB_PER;
-            partial_prepare(20, LIB_Y0 + a * LIB_IH, SCR_W - 40, (b - a + 1) * LIB_IH);
-            sel = to;
-            lib_draw(sel);
+        if (to == sel && !stale) continue;
+        if (!stale && to / LIB_PER == sel / LIB_PER) {     /* same page: partial update of the two rows, or covers */
+            const int a = to < sel ? to % LIB_PER : sel % LIB_PER, b = to < sel ? sel % LIB_PER : to % LIB_PER;
+            const int r0 = a / LIB_COLS, r1 = b / LIB_COLS, c0 = r0 == r1 ? a % LIB_COLS : 0, c1 = r0 == r1 ? b % LIB_COLS : LIB_COLS - 1;
+            if (s_lib_cov) partial_prepare(LIB_X0 + c0 * LIB_CW, LIB_Y0 + r0 * LIB_IH, (c1 - c0 + 1) * LIB_CW, (r1 - r0 + 1) * LIB_IH);
+            else partial_prepare(20, LIB_Y0 + a * LIB_IH, SCR_W - 40, (b - a + 1) * LIB_IH);
+            if (s_lib_cov) { lib_item(sel, false); lib_item(to, true); sel = to; }      /* the others needn't be read again */
+            else { sel = to; lib_draw(sel); }
             partial_show();
         } else {
             sel = to;

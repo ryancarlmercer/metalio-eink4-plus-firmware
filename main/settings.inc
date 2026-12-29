@@ -30,6 +30,8 @@ static const char *const s_off_vals[] = { "15", "30", "60", "120", "240", "0" };
 static const char *const s_full_names[] = { "Every 4 pages", "Every 6 pages", "Every 8 pages", "Every 10 pages",
                                             "Every 15 pages", "Every 20 pages" };
 static const char *const s_full_vals[] = { "4", "6", "8", "10", "15", "20" };
+static const char *const s_lib_names[] = { "Covers", "A list" };
+static const char *const s_lib_vals[] = { "covers", "list" };
 static const char *const s_rsize_names[] = { "Small", "Medium", "Large", "Extra large" };
 static const char *const s_rsize_vals[] = { "s", "m", "l", "xl" };
 static const char *const s_rmarg_names[] = { "Narrow", "Normal", "Wide" };
@@ -54,6 +56,7 @@ static const opt_t s_opts[] = {
     OPT("sleep_after", "Sleep", "60", s_sleep),
     OPT("sleep_screen", "While asleep, show", "1", s_slscr),
     OPT("off_after", "Power off", "60", s_off),
+    OPT("library", "Books, shown as", "covers", s_lib),
     OPT("read_size", "Reader: text size", "m", s_rsize),
     OPT("read_margins", "Reader: margins", "normal", s_rmarg),
     OPT("read_orient", "Reader: page", "portrait", s_orient),

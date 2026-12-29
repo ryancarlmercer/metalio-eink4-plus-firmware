@@ -224,12 +224,23 @@ static int dc_draw(char *line, const char *word, int x, int y, int w, int y1)
     }
     return y + 10;
 }
+#define DB_BTN 72                                          /* a button across the bottom of a box */
+static bool s_db_more;                                     /* the box is over a page: offer to highlight */
+static int s_db_y;
+static void db_button(const char *lab, int y1)             /* y1: the bottom of the box */
+{
+    s_db_y = y1 - DB_BTN;
+    fb_frame(38, s_db_y, VW - 76, DB_BTN - 14, 3, L_BLACK);
+    font_text_c(&font_small, VW / 2, s_db_y + 38, lab, 3);
+}
+static bool db_hit(int x, int y) { return x >= 20 && x < VW - 20 && y >= s_db_y - 8 && y < s_db_y + DB_BTN; }
 /* Draws the meaning of word in a box on the page (view coordinates), in the half that doesn't hold line y. */
 static void dict_box(const char *word, int hit_y)
 {
-    const int bh = VH * 11 / 20, by = hit_y < VH / 2 ? VH - bh - 8 : 8, bx = 14, bw = VW - 28, x = bx + 24, w = bw - 48, y1 = by + bh - 24;
+    const int bh = VH * 11 / 20, by = hit_y < VH / 2 ? VH - bh - 8 : 8, bx = 14, bw = VW - 28, x = bx + 24, w = bw - 48, y1 = by + bh - (s_db_more ? DB_BTN + 16 : 24);
     fb_rect(bx, by, bw, bh, L_WHITE);
     fb_frame(bx, by, bw, bh, 4, L_BLACK);
+    if (s_db_more) db_button("Highlight...", by + bh);
     int y = by + 48;
     FILE *f = fopen(DICT_PATH, "rb");
     if (!f) {

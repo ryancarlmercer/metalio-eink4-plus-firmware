@@ -30,6 +30,10 @@ including the dead ends, so the next person doesn't repeat them.
 | Get books: your own OPDS catalogue (Calibre and others) | written, not tried with a real server |
 | Get books: send books and notes from a phone over Wi-Fi (QR code) | working |
 | Search inside a book; dictionary (hold a word) | working |
+| Pictures, footnotes and links in EPUBs; highlights saved as text files; reading stats and time left | tested on a PC only so far |
+| Library shown as book covers (or as a list) | working |
+| Library: folders inside `books/`; delete a book, mark it finished, start over (hold it) | tested on a PC only so far |
+| Paste an article on your phone and read it as a book | tested on a PC only so far |
 | Notes; Minesweeper | working |
 | Front light (brightness and warmth) | working |
 | USB file transfer (the SD card as a drive on your computer) and update from the SD card | working |
