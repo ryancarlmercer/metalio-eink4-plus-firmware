@@ -463,8 +463,8 @@ static bool sleep_cover(int soc)
     fb_fill(L_WHITE);
     if (!cover_draw(cov, SCR_H - 124)) return false;
     char key[BOOK_NAME_MAX + 16];
-    bool known;
-    if (!epub_title_known(name, t, sizeof(t), &known, key, sizeof(key))) book_title(name, t, sizeof(t));
+    ep_meta_t m;
+    if (epub_meta_known(name, &m, key, sizeof(key)) && m.title[0]) strlcpy(t, m.title, sizeof(t)); else book_title(name, t, sizeof(t));
     if (font_width(&font_body, t) > SCR_W - 60) font_text(&font_body, 30, SCR_H - 72, t, 3, SCR_W - 60);
     else font_text_c(&font_body, SCR_W / 2, SCR_H - 72, t, 3);
     const int p = book_pct(name, off, done);

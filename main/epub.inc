@@ -385,6 +385,9 @@ static void css_feed(const uint8_t *p, size_t n, void *u)
 }
 static void css_reset(css_t *c) { c->depth = 0; c->prev = 0; c->comment = false; c->sl = c->dl = 0; }
 
+/* what a book says about itself; full: also the author and language, which older caches lack */
+typedef struct { char title[BOOK_NAME_MAX], author[BOOK_A_MAX], lang[12]; bool full; } ep_meta_t;
+
 /* ---- conversion state ---- */
 /* ---- pictures: what the zip holds, and how big each is ---- */
 #define PIC_MAX   500
@@ -446,7 +449,9 @@ typedef struct {
     long written;
     int pend_nl; bool pend_space, line_start, c2;
     char skip[12];
-    bool in_title; char title[BOOK_NAME_MAX]; int title_len;   /* the first dc:title */
+    struct { char *t; int len, max; } md[3];   /* the first dc:title, dc:creator and dc:language */
+    int md_in;                               /* the one being read, or -1 */
+    ep_meta_t meta;
     /* chapter list: labels from the table of contents (NCX or EPUB 3 nav), else each chapter's first heading */
     char ncx[EP_PATH_MAX], nav[EP_PATH_MAX];
     ep_loc_t ncx_loc, nav_loc;
@@ -537,20 +542,24 @@ static void ep_feed(const uint8_t *p, size_t n, void *u) { xtok_feed(u, p, n); }
 static void ep_on_text_opf(xtok_t *t, const char *s, int n)
 {
     ep_t *e = t->u;
-    if (!e->in_title) return;
-    for (int i = 0; i < n && e->title_len < (int)sizeof(e->title) - 1; i++) {
+    if (e->md_in < 0) return;
+    char *o = e->md[e->md_in].t;
+    int l = e->md[e->md_in].len;
+    for (int i = 0; i < n && l < e->md[e->md_in].max - 1; i++) {
         const char c = s[i] == '\n' || s[i] == '\r' || s[i] == '\t' ? ' ' : s[i];
-        if (c == ' ' && (!e->title_len || e->title[e->title_len - 1] == ' ')) continue;
-        e->title[e->title_len++] = c;
+        if (c == ' ' && (!l || o[l - 1] == ' ')) continue;
+        o[l++] = c;
     }
-    e->title[e->title_len] = 0;
+    o[l] = 0;
+    e->md[e->md_in].len = l;
 }
 static void ep_on_tag_opf(xtok_t *t, const char *tag)
 {
     ep_t *e = t->u;
     char n[16];
     const bool close = tag_name(tag, n, sizeof(n));
-    if (!strcmp(n, "title")) { e->in_title = !close && !e->title_len; return; }
+    for (int i = 0; i < 3; i++)
+        if (!strcmp(n, i == 0 ? "title" : i == 1 ? "creator" : "language")) { e->md_in = !close && !e->md[i].len ? i : -1; return; }
     if (close) return;
     char id[96], href[EP_PATH_MAX], type[64], path[EP_PATH_MAX];
     if (!strcmp(n, "meta")) {                              /* EPUB 2: <meta name="cover" content="the picture's id"/> */
@@ -898,14 +907,14 @@ static bool ep_links(const char *lnk, const char *anc, const char *dst, int n)
 static void ep_img_out(const uint8_t *p, size_t n, void *u) { ep_t *e = u; hw_wdt_feed(); busy_poll(); if (fwrite(p, 1, n, e->img) != n) e->img_err = true; }
 
 /* ---- the whole conversion ---- */
-/* Converts src to text in dst_tmp; or, with dst_tmp NULL, only reads the book's title into title.
+/* Converts src to text in dst_tmp; or, with dst_tmp NULL, only reads the book's title, author and language.
  * Needs about 92 KB plus file buffers, more than is left once Books' lists are loaded or Wi-Fi has run, so it
  * borrows the framebuffer's 208 KB: the caller must redraw the whole screen afterwards, and check s_fatal first. */
 #define EP_TMP(x) EPUB_DIR "/convert." x
-static const char *epub_convert(const char *src, const char *dst_tmp, const char *toc_tmp, char *title, size_t title_sz)
+static const char *epub_convert(const char *src, const char *dst_tmp, const char *toc_tmp, ep_meta_t *meta)
 {
     bool cover = false;
-    const bool only_cover = !dst_tmp && !title;            /* for the library: just EP_TMP("cov"), s_cv_w x s_cv_h */
+    const bool only_cover = !dst_tmp && !meta;            /* for the library: just EP_TMP("cov"), s_cv_w x s_cv_h */
     int nlnk = 0;
     static ep_t *e;                                    /* ~17 KB, kept off the task stack */
     static xtok_t *t;
@@ -942,16 +951,26 @@ static const char *epub_convert(const char *src, const char *dst_tmp, const char
     zip_each(&e->z, ep_find_meta, e);
     if (!e->opf_loc.found) { err = "the package file is missing"; goto done; }
     *t = (xtok_t){ .on_tag = ep_on_tag_opf, .on_text = ep_on_text_opf, .u = e };
+    e->md[0].t = e->meta.title; e->md[0].max = sizeof(e->meta.title);
+    e->md[1].t = e->meta.author; e->md[1].max = sizeof(e->meta.author);
+    e->md[2].t = e->meta.lang; e->md[2].max = sizeof(e->meta.lang);
+    e->md_in = -1;
     if (!zip_stream(&e->z, &e->opf_loc, ep_feed, t)) { err = "can't read the package file"; goto done; }
-    while (e->title_len && e->title[e->title_len - 1] == ' ') e->title[--e->title_len] = 0;
+    for (int i = 0; i < 3; i++) {
+        char *s = e->md[i].t;
+        int l = e->md[i].len;
+        if (l == e->md[i].max - 1) while (l && (s[l - 1] & 0x80)) if ((s[--l] & 0xC0) == 0xC0) break;      /* not half a character */
+        while (l && s[l - 1] == ' ') l--;
+        s[e->md[i].len = l] = 0;
+    }
     if (only_cover) {
         zip_each(&e->z, ep_find_spine, e);
         if (!e->cover_loc.found) err = "it has no cover";
         goto cover;
     }
     if (!dst_tmp) {
-        if (!e->title_len) err = "no title";
-        else strlcpy(title, e->title, title_sz);
+        e->meta.full = true;
+        *meta = e->meta;
         goto done;
     }
     if (!e->nspine) { err = "no chapters listed"; goto done; }
@@ -1081,48 +1100,80 @@ done:
     return err;
 }
 
-/* The title stored in the EPUB, cached in custom/epub/titles.txt as "<name>.<size>\t<title>" lines.
- * Fills t (and returns true) if the book has one. */
+/* What the EPUB says about itself, cached in custom/epub/titles.txt as "<name>.<size>\t<title>\t<author>\t<language>"
+ * lines. Those from before v0.7 end after the title: the rest is looked up when it's needed, and added as a new line. */
 #define EP_TITLES EPUB_DIR "/titles.txt"
-static bool epub_title_known(const char *name, char *t, size_t sz, bool *known, char *key, size_t key_sz)   /* only looks in the cache */
+#define EP_META_LINE (2 * BOOK_NAME_MAX + BOOK_A_MAX + 40)
+static void meta_line(char *line, char **key, ep_meta_t *m)
 {
-    char src[sizeof(BOOKS_DIR) + BOOK_NAME_MAX + 2], line[BOOK_NAME_MAX * 2 + 24];
-    *known = false;
-    snprintf(src, sizeof(src), "%s/%s", BOOKS_DIR, name);
+    char *f[4] = { line, "", "", "" };
+    int n = 1;
+    line[strcspn(line, "\r\n")] = 0;
+    for (char *p = line; *p && n < 4; p++) if (*p == '\t') { *p = 0; f[n++] = p + 1; }
+    *key = f[0];
+    strlcpy(m->title, f[1], sizeof(m->title));
+    strlcpy(m->author, f[2], sizeof(m->author));
+    strlcpy(m->lang, f[3], sizeof(m->lang));
+    m->full = n == 4;
+}
+/* looks in the cache only; false if the book isn't in it. key: the book's in the cache, "" if there is no such book */
+static bool epub_meta_known(const char *name, ep_meta_t *m, char *key, size_t key_sz)
+{
+    char src[sizeof(BOOKS_DIR) + BOOK_NAME_MAX + 2], line[EP_META_LINE], *k;
     struct stat st;
+    key[0] = 0;
+    memset(m, 0, sizeof(*m));
+    snprintf(src, sizeof(src), "%s/%s", BOOKS_DIR, name);
     if (stat(src, &st)) return false;
     snprintf(key, key_sz, "%s.%ld", name, (long)st.st_size);
     const size_t kl = strlen(key);
+    bool known = false;
     FILE *f = fopen(EP_TITLES, "r");
-    if (f) {
-        while (fgets(line, sizeof(line), f))
-            if (!strncmp(line, key, kl) && line[kl] == '\t') {
-                fclose(f);
-                line[strcspn(line, "\r\n")] = 0;
-                strlcpy(t, line + kl + 1, sz);
-                *known = true;
-                return t[0] != 0;
-            }
-        fclose(f);
-    }
-    return false;
+    while (f && !m->full && fgets(line, sizeof(line), f))
+        if (!strncmp(line, key, kl) && line[kl] == '\t') { meta_line(line, &k, m); known = true; }
+    if (f) fclose(f);
+    return known;
 }
-static bool epub_title(const char *name, char *t, size_t sz)
+/* the same for the whole library at once: fills the titles and s_authors of the books whose sizes are given */
+static void epub_metas(const long *sizes, char (*titles)[BOOK_T_MAX])
 {
-    char src[sizeof(BOOKS_DIR) + BOOK_NAME_MAX + 2], key[BOOK_NAME_MAX + 16] = "";
-    bool known;
-    if (epub_title_known(name, t, sz, &known, key, sizeof(key))) return true;
-    if (known || !key[0]) return false;                    /* has none, or no such book */
+    char line[EP_META_LINE], *k;
+    ep_meta_t m;
+    FILE *f = fopen(EP_TITLES, "r");
+    while (f && fgets(line, sizeof(line), f)) {
+        meta_line(line, &k, &m);
+        char *dot = strrchr(k, '.');
+        if (!dot || !m.title[0]) continue;
+        const long size = atol(dot + 1);
+        *dot = 0;
+        for (int i = 0; i < s_nbooks; i++) {
+            if (sizes[i] != size || strcmp(s_books[i], k)) continue;
+            strlcpy(titles[i], m.title, BOOK_T_MAX);
+            if (m.full && s_authors) strlcpy(s_authors[i], m.author, BOOK_A_MAX);
+            break;
+        }
+    }
+    if (f) fclose(f);
+}
+/* full: the author and language are wanted too. False if nothing is known about the book; its title may be "". May
+ * borrow the framebuffer's memory: the caller redraws the whole screen, and checks s_fatal first. */
+static bool epub_meta(const char *name, ep_meta_t *m, bool full)
+{
+    char src[sizeof(BOOKS_DIR) + BOOK_NAME_MAX + 2], key[BOOK_NAME_MAX + 16];
+    const bool known = epub_meta_known(name, m, key, sizeof(key));
+    if (known && (m->full || !full)) return true;
+    if (!key[0]) return false;
     snprintf(src, sizeof(src), "%s/%s", BOOKS_DIR, name);
-    FILE *f;
-    char title[BOOK_NAME_MAX] = "";
-    const char *err = epub_convert(src, NULL, NULL, title, sizeof(title));
-    ESP_LOGI(TAG, "epub title: %s -> %s", name, err ? err : title);
+    ep_meta_t *n = calloc(1, sizeof(*n));
+    const char *err = n ? epub_convert(src, NULL, NULL, n) : "not enough memory";
+    ESP_LOGI(TAG, "epub: %s: %s", name, err ? err : n->title);
+    if (!err) *m = *n;
+    free(n);
+    if (err) return known;                                 /* not cached: it may pass, as no memory right after Wi-Fi does */
     mkdir(EPUB_DIR, 0775);
-    /* empty = none: not looked up again; but a failure such as no memory (right after Wi-Fi) is not cached */
-    if ((!err || !strcmp(err, "no title")) && (f = fopen(EP_TITLES, "a"))) { fprintf(f, "%s\t%s\n", key, title); fclose(f); }
-    strlcpy(t, title, sz);
-    return t[0] != 0;
+    FILE *f = fopen(EP_TITLES, "a");
+    if (f) { fprintf(f, "%s\t%s\t%s\t%s\n", key, m->title, m->author, m->lang); fclose(f); }
+    return true;
 }
 
 /* a file next to a converted book, <name>.<size>.txt: ext is ".toc", ".fmt" or ".cov" */
@@ -1153,7 +1204,7 @@ static bool epub_thumb(const char *name, const char *thm, int w, int h)
     const int64_t t0 = esp_timer_get_time();
     mkdir(EPUB_DIR, 0775);
     s_cv_w = w; s_cv_h = h;
-    const char *err = epub_convert(src, NULL, NULL, NULL, 0);
+    const char *err = epub_convert(src, NULL, NULL, NULL);
     s_cv_w = COV_W; s_cv_h = COV_H;
     ESP_LOGI(TAG, "library: small cover in %lld ms: %s", (long long)((esp_timer_get_time() - t0) / 1000), err ? err : "OK");
     if (!err) {
@@ -1188,7 +1239,9 @@ static bool epub_prepare(const char *name, char *out, size_t sz)
     if (had && had_lnk && !stat(toc, &ct) && !stat(fmt, &ct) && !cover_old(cov)) return true;
 
     char t[BOOK_NAME_MAX];
-    if (!epub_title(name, t, sizeof(t))) { strlcpy(t, name, sizeof(t)); t[strlen(t) - 5] = 0; }
+    ep_meta_t m;
+    if (epub_meta(name, &m, true) && m.title[0]) strlcpy(t, m.title, sizeof(t));
+    else { strlcpy(t, name, sizeof(t)); t[strlen(t) - 5] = 0; }
     if (s_fatal != ESP_OK) return false;                   /* no framebuffer to draw in */
     draw_message("Books", "Preparing this book...", "This happens only the first time.");
     font_text_c(&font_small, SCR_W / 2, 600, t, 2);
@@ -1197,7 +1250,7 @@ static bool epub_prepare(const char *name, char *out, size_t sz)
     snprintf(tmp, sizeof(tmp), "%s/convert.tmp", EPUB_DIR);
     snprintf(ttmp, sizeof(ttmp), "%s/convert.toc", EPUB_DIR);
     const int64_t t0 = esp_timer_get_time();
-    const char *err = epub_convert(src, tmp, ttmp, NULL, 0);
+    const char *err = epub_convert(src, tmp, ttmp, NULL);
     ESP_LOGI(TAG, "epub: %s converted in %lld ms: %s", name, (esp_timer_get_time() - t0) / 1000, err ? err : "OK");
     unlink(lnk);                                           /* moved in last: with it in place the set is complete */
     unlink(pix);

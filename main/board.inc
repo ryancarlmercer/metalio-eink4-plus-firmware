@@ -260,7 +260,7 @@ static void sdlog(const char *fmt, ...)
 }
 
 /* config.txt: "key = value" lines, '#' starts a comment */
-#define CFG_MAX 28                          /* 19 settings so far; more than this are not kept */
+#define CFG_MAX 40                          /* 26 settings so far; more than this are not kept */
 static struct { char key[16]; char val[200]; } s_cfg[CFG_MAX];
 static int s_cfg_n;
 static const char *cfg_get(const char *key, const char *def)

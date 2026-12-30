@@ -34,7 +34,19 @@ static int s_gb_n;
 static char s_gb_next[GB_HREF];                         /* the feed's next page, resolved, or "" */
 static const char *s_gb_base;                           /* URL of the feed being parsed, for relative links */
 
+static bool s_gb_feed;                                  /* it was a feed, not some web page */
+static int s_gb_skip;                                   /* its entries with no EPUB */
+
 /* ---- URLs ---- */
+/* the user's catalogue as typed: "192.168.1.20:8080", with or without http://, is Calibre's web page; its catalogue is /opds */
+static void gb_mine(const char *a, char *out, size_t n)
+{
+    const char *host = strstr(a, "://");
+    host = host ? host + 3 : a;
+    const char *path = strchr(host, '/');
+    const bool bare = !path || !path[1];
+    snprintf(out, n, "%s%.*s%s", host == a ? "http://" : "", (int)(bare && path ? path - a : (long)strlen(a)), a, bare ? "/opds" : "");
+}
 static void gb_resolve(const char *base, const char *href, char *out, size_t n)
 {
     if (!strncmp(href, "http://", 7) || !strncmp(href, "https://", 8)) { strlcpy(out, href, n); return; }
@@ -104,6 +116,7 @@ static void gb_tag(gb_parse_t *ps)
     ps->tag[ps->tn] = 0;
     ps->text[ps->xn] = 0;
     const char *t = ps->tag;
+    if (!strncmp(t, "feed", 4)) s_gb_feed = true;
     if (!strncmp(t, "entry", 5) && (t[5] == 0 || t[5] == ' ')) {
         ps->in_entry = true; memset(&ps->cur, 0, sizeof(ps->cur)); ps->epub[0] = ps->nav[0] = 0;
     } else if (!strcmp(t, "/entry")) {
@@ -113,7 +126,7 @@ static void gb_tag(gb_parse_t *ps)
             if (b->id > 0) b->href[0] = 0;                 /* Gutenberg: the EPUB comes from the number */
             else if (ps->epub[0]) gb_resolve(s_gb_base, ps->epub, b->href, sizeof(b->href));
             else if (ps->nav[0] && !strstr(s_gb_base, "gutenberg.org")) { b->folder = true;   /* Gutenberg's "Authors"/"Subjects" links are 404 */ gb_resolve(s_gb_base, ps->nav, b->href, sizeof(b->href)); }
-            else return;                                   /* nothing to download or open */
+            else { s_gb_skip++; return; }                  /* nothing to download or open */
             s_gb[s_gb_n++] = *b;
         }
     } else if (ps->in_entry && !strcmp(t, "/id")) {
@@ -183,7 +196,7 @@ static void gb_do_fetch(void *a)
     gb_fetch_t *f = a;
     gb_parse_t *ps = calloc(1, sizeof(*ps));
     if (!ps) { f->status = -1; return; }
-    s_gb_n = 0; s_gb_next[0] = 0; s_gb_base = f->url;
+    s_gb_n = s_gb_skip = 0; s_gb_feed = false; s_gb_next[0] = 0; s_gb_base = f->url;
     f->status = http_get(f->url, gb_feed_data, ps);
     free(ps);
 }
@@ -237,7 +250,7 @@ static void gb_draw_list(const char *what, int first_no, int page, int sel, bool
         if (b->folder) font_text_r(&font_title, SCR_W - 44, y + 58, ">", 3);
         font_text(&font_small, 46, y + 86, b->folder ? "Open this list" : b->author[0] ? b->author : "Unknown author", 2, SCR_W - 92);
     }
-    if (s_gb_n == 0) font_text_c(&font_body, SCR_W / 2, 500, "Nothing found", 3);
+    if (s_gb_n == 0) font_text_c(&font_body, SCR_W / 2, 500, s_gb_skip ? "No EPUB books here" : "Nothing found", 3);
     const int last = page * GB_ROWS + GB_ROWS < s_gb_n ? page * GB_ROWS + GB_ROWS : s_gb_n;
     const bool prev = prev_feed || page > 0, next = last < s_gb_n || s_gb_next[0];
     if (prev) { fb_frame(30, GB_BTN_Y, 200, 70, 3, L_BLACK); font_text_c(&font_body, 130, GB_BTN_Y + 47, "< Back", 3); }
@@ -359,6 +372,7 @@ static void gb_list(const char *url0, const char *what, int depth)
                 wait_event(-1);
                 break;
             }
+            if (!s_gb_feed) { gb_busy("There's no book catalogue at this address", "Press any key"); wait_event(-1); break; }
             fetch = false;
             page = to_last && s_gb_n ? (s_gb_n - 1) / GB_ROWS : 0;
             sel = page * GB_ROWS;
@@ -489,7 +503,7 @@ static void app_gutenberg(void)
         const char *subs[GS_N] = { "Send books and notes over your Wi-Fi", "Project Gutenberg's most downloaded", "Most recently added to Gutenberg", "A different selection every time",
                                    "Adventure, mystery, science fiction, poetry...", "Find a title or author on Gutenberg",
                                    mine[0] ? "Your own OPDS catalogue (Calibre and others)" : "Set its address first (next row)",
-                                   mine[0] ? mine : "For example http://192.168.1.20:8080/opds" };
+                                   mine[0] ? mine : "For example 192.168.1.20:8080" };
         const int c = gb_menu(rows, subs, GS_N, GS_N, "Get books");
         if (c < 0) return;
         switch (c) {
@@ -520,12 +534,12 @@ static void app_gutenberg(void)
         }
         case GS_MINE:
             if (!mine[0]) { gb_busy("No library address yet", "Set it in the next row"); vTaskDelay(pdMS_TO_TICKS(2000)); break; }
-            strlcpy(url, mine, sizeof(url));
+            gb_mine(mine, url, sizeof(url));
             gb_list(url, "My library", 0);
             break;
         case GS_MINE_SET: {
             char a[KB_LONG + 1];
-            if (edit_text_ex("My library's address", "Its OPDS address, e.g. http://192.168.1.20:8080/opds", mine, a, sizeof(a), true)) {
+            if (edit_text_ex("My library's address", "For Calibre, what its server shows, e.g. 192.168.1.20:8080", mine, a, sizeof(a), true)) {
                 cfg_set("opds_url", a);
                 cfg_save();
             }

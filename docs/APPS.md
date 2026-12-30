@@ -36,9 +36,14 @@ Calibre makes them). UTF-8 is expected, and older Windows
 (CP1252) files are read too. Long file names and accented letters are fine. If the folder is empty, the firmware
 writes a short `Welcome.txt` that explains the controls.
 
-- The library shows the books' covers, 9 per page, or a plain list, 10 per page (**Books, shown as** in Settings). Those you have opened come first, the latest at the top, with how far
+- The library shows the books' covers, 9 per page, or a plain list, 10 per page. Those you have opened come first, the latest at the top, with how far
   you are (a percentage, or "Finished" once the last page has been shown); the rest follow by title. It holds
   120 books, and leaves out any whose folder and file name together are longer than 143 bytes.
+- **Find / sort**, at the top of the library: find books by words in the title or the author's name (part of a word is
+  enough; capitals and accents don't matter; HOME brings all books back), and put them in another order: last read first,
+  by title (without The, A or An), by author's last name, or newest on the card first. It also switches between covers and
+  the list. Authors come from the EPUBs, which are asked once; text files have none and come last. "Newest" is the order in
+  which the firmware first saw the books, kept in `custom/library.txt`, because a file's own date is often older.
 - Small covers are made (0.6 to 1.2 s each) the first time a page of the library is shown, without opening the books, and kept as
   `custom/epub/<...>.thm`. The page comes up at once with plain covers and is filled in row by row; you can go on using
   it meanwhile. Text files, and EPUBs without a usable cover, keep a plain one with the title on it (an empty `.thm`
@@ -53,7 +58,7 @@ writes a short `Welcome.txt` that explains the controls.
 **EPUB.** The first time an EPUB is opened, it is converted to plain text (a few seconds; "Preparing this
 book…") and saved in `custom/epub/` as `<file name>.<file size>.txt`; after that it opens at once. Chapters
 come in reading (spine) order. Bold, italics, headings (larger and bold), centred and right-aligned text, block quotes
-the line breaks of verse, pictures, and links within the book are kept; other styling is left out. The library shows each EPUB's own title (`dc:title`), read once and cached in
+the line breaks of verse, pictures, and links within the book are kept; other styling is left out. The library shows each EPUB's own title (`dc:title`), read once and cached with its author and language in
 `custom/epub/titles.txt`. Copy-protected (DRM) EPUBs can't be opened. Replacing a
 book with a different file converts it again (the cache is keyed by size); delete `custom/epub/` to clear it.
 
@@ -102,9 +107,18 @@ Free books: Project Gutenberg's EPUB or "Plain Text UTF-8" downloads.
   results show the words around each place and its position in percent, starting at the one nearest your page;
   pick one to go there, where it is underlined.
 - Dictionary: type a word to see its meaning (below).
-- Text size (small, medium, large, extra large) and margins (narrow, normal, wide). The page re-flows and
+- Text and page: how the text looks, with a sample of the page you're on under the choices. The page re-flows and
   keeps your place.
-- Page: portrait, landscape with the printed keys on the left (device turned clockwise) or on the right, or
+  - Font: Lato, Literata (a serif made for e-books) or Atkinson Hyperlegible (letters that are hard to mix up).
+  - Text size (small, medium, large, extra large), line spacing (tight, normal, loose, very loose) and margins
+    (narrow, normal, wide).
+  - Right edge: straight or uneven. For a straight one the spaces of each line are widened, except in headings, centred
+    text and a paragraph's last line.
+  - Long words: split with a hyphen where a line would otherwise be left with a lot of space, or kept whole. The places
+    come from TeX's patterns for American English (`main/hyph.h`, `tools/mkhyph.py`), so only books in English, or that
+    don't say, are split. Never in headings, names in CAPITALS, words with an accent, or the last line of a page.
+    Lines may also end after a dash between words.
+- Page (in the same place): portrait, landscape with the printed keys on the left (device turned clockwise) or on the right, or
   "turns with the device": the accelerometer is read once a second while a book is open, with stock's
   thresholds (550 mg on one axis, 150 mg more than on the other), and the page turns after two equal readings.
   In landscape the page uses the full 1216-pixel width; taps (left third back, the rest forward, top strip for
@@ -145,10 +159,11 @@ Books over Wi-Fi (`main/gutenberg.inc`, `main/phone.inc`). The first screen asks
 - **From your phone**: see below;
 - **Most popular**, **Newest**, **Random**, **Categories** (24 of Gutenberg's bookshelves) and **Search**
   (title or author), all from Project Gutenberg;
-- **My library**: your own OPDS catalogue, such as a Calibre content server on your network
-  (`http://ADDRESS:8080/opds`). Set it in **My library's address**. Folders ("By author") open as lists.
-  Catalogues that need a password aren't supported. *Written to the OPDS format and checked against a sample
-  feed; not yet tried with a real server.*
+- **My library**: your own OPDS catalogue, such as a Calibre content server on your network. In Calibre, choose
+  Connect/share > Start Content server; it shows an address like `192.168.1.20:8080`. Type that in **My library's
+  address** (with or without `http://`; `/opds` is added), or a catalogue's full address. Folders ("By author") open as lists.
+  Catalogues that need a password aren't supported. Only books with an EPUB are listed.
+  Tried with Calibre 9.21.
 
 Lists show 8 books at a time; More > and < Back, a swipe or the keys below the screen page through them.
 Picking a book shows its title and author; "Download and read" saves the EPUB to `books/` and opens it. A book
@@ -309,8 +324,13 @@ be set on the device.
 | `light` | 0 | front light brightness, 0–100 (0 = off) |
 | `light_warmth` | 50 | 0 = all cool LEDs, 100 = all warm, 50 = both fully |
 | `library` | covers | Books shows covers (`covers`) or a list (`list`) |
+| `lib_sort` | recent | order of the books: `recent` (last read first), `title`, `author`, `added` (newest first) |
+| `read_font` | lato | reader font: `lato`, `literata`, `atkinson` |
 | `read_size` | m | reader text size: `s`, `m`, `l`, `xl` |
 | `read_margins` | normal | reader margins: `narrow`, `normal`, `wide` |
+| `read_spacing` | normal | reader line spacing: `tight`, `normal`, `loose`, `wide` (very loose) |
+| `read_align` | justify | right edge of the text: straight (`justify`) or uneven (`left`) |
+| `read_hyphen` | 1 | long English words may be split at the end of a line (1) or not (0) |
 | `read_left` | 1 | show the time left in the chapter at the bottom of the page (config.txt only) |
 | `read_orient` | portrait | reader page: `portrait`, `left` (landscape, keys on the left), `right`, `auto` (turns with the device) |
 | `opds_url` | none | address of your own OPDS catalogue, for Get books > My library |

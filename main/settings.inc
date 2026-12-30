@@ -4,12 +4,6 @@
 static void draw_message(const char *title, const char *l1, const char *l2);
 static void app_wifi(void);
 
-typedef struct {
-    const char *key, *label, *def;
-    int n;
-    const char *const *names, *const *vals;
-} opt_t;
-
 static const char *const s_tz_names[] = { "Pacific", "Mountain", "Arizona (no daylight saving)", "Central", "Eastern",
                                           "Alaska", "Hawaii", "UTC", "UK", "Central Europe", "Stock's setting" };
 static const char *const s_tz_vals[] = { "PST8PDT,M3.2.0,M11.1.0", "MST7MDT,M3.2.0,M11.1.0", "MST7", "CST6CDT,M3.2.0,M11.1.0",
@@ -32,18 +26,11 @@ static const char *const s_full_names[] = { "Every 4 pages", "Every 6 pages", "E
 static const char *const s_full_vals[] = { "4", "6", "8", "10", "15", "20" };
 static const char *const s_lib_names[] = { "Covers", "A list" };
 static const char *const s_lib_vals[] = { "covers", "list" };
-static const char *const s_rsize_names[] = { "Small", "Medium", "Large", "Extra large" };
-static const char *const s_rsize_vals[] = { "s", "m", "l", "xl" };
-static const char *const s_rmarg_names[] = { "Narrow", "Normal", "Wide" };
-static const char *const s_rmarg_vals[] = { "narrow", "normal", "wide" };
-static const char *const s_orient_names[] = { "Portrait", "Landscape, keys on the left", "Landscape, keys on the right", "Turns with the device" };
-static const char *const s_orient_vals[] = { "portrait", "left", "right", "auto" };
 static const char *const s_vcom_names[] = { "1.20 V (normal)", "1.60 V", "2.00 V" };      /* stock's "Black depth" levels */
 static const char *const s_vcom_vals[] = { "1200", "1600", "2000" };
 static const char *const s_refr_names[] = { "Every 15 minutes", "Every 30 minutes", "Every hour", "Every 2 hours" };
 static const char *const s_refr_vals[] = { "15", "30", "60", "120" };
 
-#define OPT(k, l, d, a) { k, l, d, (int)(sizeof(a##_names) / sizeof(a##_names[0])), a##_names, a##_vals }
 #define TITLE_DEFAULT "Custom firmware"
 static const opt_t s_opts[] = {
     { "title", "Home screen title", NULL, 0, NULL, NULL },  /* opens the keyboard */
@@ -57,9 +44,7 @@ static const opt_t s_opts[] = {
     OPT("sleep_screen", "While asleep, show", "1", s_slscr),
     OPT("off_after", "Power off", "60", s_off),
     OPT("library", "Books, shown as", "covers", s_lib),
-    OPT("read_size", "Reader: text size", "m", s_rsize),
-    OPT("read_margins", "Reader: margins", "normal", s_rmarg),
-    OPT("read_orient", "Reader: page", "portrait", s_orient),
+    RD_OPTS("Reader: "),                                    /* reader.inc: the same as in the reader menu */
     OPT("full_every", "Reader: full refresh", "8", s_full),
     OPT("refresh", "Dashboard: refresh", "30", s_refr),
     OPT("vcom", "Screen voltage", "1200", s_vcom),          /* each change redraws the whole screen with it */
@@ -70,12 +55,6 @@ static const opt_t s_opts[] = {
 #define SET_IH  88
 #define SET_PER 11                                          /* rows per page */
 
-static int opt_index(const opt_t *o)
-{
-    const char *v = cfg_get(o->key, o->def);
-    for (int i = 0; i < o->n; i++) if (!strcmp(v, o->vals[i])) return i;
-    return -1;                                               /* a value typed into config.txt by hand */
-}
 static void opt_value_text(int i, char *b, size_t n)
 {
     const opt_t *o = &s_opts[i];

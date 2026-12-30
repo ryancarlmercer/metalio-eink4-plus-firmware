@@ -27,11 +27,13 @@ including the dead ends, so the next person doesn't repeat them.
 | Books: plain text and EPUB, with saved positions, text size, margins, go to, bookmarks, chapter list, landscape and auto-rotate | working |
 | EPUB formatting (bold, italics, headings, centring), covers on the sleep screen, library by last read | working |
 | Get books: Project Gutenberg (popular, newest, random, categories, search) | working |
-| Get books: your own OPDS catalogue (Calibre and others) | written, not tried with a real server |
+| Get books: your own OPDS catalogue (Calibre and others) | working (with Calibre's content server) |
 | Get books: send books and notes from a phone over Wi-Fi (QR code) | working |
 | Search inside a book; dictionary (hold a word) | working |
 | Pictures, footnotes and links in EPUBs; highlights saved as text files; reading stats and time left | working |
 | Library shown as book covers (or as a list) | working |
+| Library: find a book by title or author; sort by last read, title, author or newest | working |
+| Reader: three fonts, line spacing, straight right edge, English hyphenation | working |
 | Library: folders inside `books/`; delete a book, mark it finished, start over (hold it) | working |
 | Paste an article on your phone and read it as a book | working |
 | Notes; Minesweeper | working |
@@ -105,7 +107,11 @@ bring-up and diagnostic programs that got the panel working; they're kept as ref
 MIT, see [LICENSE](LICENSE). The stock firmware is © CloudZao and published by them under MIT at
 <https://github.com/CloudZao/Metalio-E-INK4-Plus>; none of it is copied here.
 The Lato typeface (`fonts/`, rendered into `main/fonts.c` by `tools/mkfont.py`) is by Łukasz Dziedzic,
-under the SIL Open Font License 1.1 (`fonts/Lato-OFL.txt`).
+under the SIL Open Font License 1.1 (`fonts/Lato-OFL.txt`). So are the reader's other two: Literata by The Literata Project
+Authors (`fonts/Literata-OFL.txt`) and Atkinson Hyperlegible by the Braille Institute of America
+(`fonts/AtkinsonHyperlegible-OFL.txt`).
+The hyphenation patterns (`tools/hyph-en-us.tex`, turned into `main/hyph_en.c` by `tools/mkhyph.py`) are by Gerard D.C.
+Kuiken and Donald Knuth, from [hyph-utf8](http://www.hyphenation.org/tex), under the notice at the top of both files.
 The optional dictionary file, attached to the v0.5.0 release, is made by `tools/mkdict.py` from
 [Open English WordNet](https://github.com/globalwordnet/english-wordnet) (CC BY 4.0), which is derived from
 [Princeton WordNet](https://wordnet.princeton.edu); their notice is at the top of the file.

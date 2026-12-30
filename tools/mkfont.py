@@ -1,9 +1,12 @@
-"""Generate main/fonts.c: anti-aliased 2-bit glyph bitmaps for the e-ink framebuffer.
+"""Generate main/fonts*.c: anti-aliased 2-bit glyph bitmaps for the e-ink framebuffer.
 
     python tools/mkfont.py            (needs Pillow)
 
 Each pixel is a level 0..3 (white..black), the same 4 levels the display driver draws.
-Fonts and sizes are listed in FONTS below. Glyphs are sorted by code point for binary search.
+Fonts and sizes are listed in FILES below. Glyphs are sorted by code point for binary search.
+
+The reader's other typefaces get Lato's ascent, so that lines of any of them sit alike on the page. A character a
+typeface doesn't have is taken from Lato.
 """
 import os
 from PIL import Image, ImageDraw, ImageFont
@@ -16,17 +19,37 @@ TEXT = [c for c in range(0x20, 0x7F)] + [c for c in range(0xA0, 0x100)] + \
        [0x2013, 0x2014, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2026, 0x20AC, 0x00B0, 0x2190, 0x2192, 0x2191, 0x2193]
 CLOCK = [ord(c) for c in "0123456789: "]
 
-FONTS = [  # (C name, file, pixel size, code points)
-    ("font_small", LATO, 24, TEXT),
-    ("font_body", LATO, 31, TEXT),
-    ("font_read_l", LATO, 38, TEXT),
-    ("font_title", LATO, 46, TEXT),
-    ("font_clock", LATO, 210, CLOCK),
-    # the reader's bold and italics, at the four text sizes; headings also use the next sizes up
-    ("font_b24", BOLD, 24, TEXT), ("font_b31", BOLD, 31, TEXT), ("font_b38", BOLD, 38, TEXT), ("font_b46", BOLD, 46, TEXT),
-    ("font_b56", BOLD, 56, TEXT),
-    ("font_i24", ITAL, 24, TEXT), ("font_i31", ITAL, 31, TEXT), ("font_i38", ITAL, 38, TEXT), ("font_i46", ITAL, 46, TEXT),
-    ("font_bi24", BOIT, 24, TEXT), ("font_bi31", BOIT, 31, TEXT), ("font_bi38", BOIT, 38, TEXT), ("font_bi46", BOIT, 46, TEXT),
+SIZES = 24, 31, 38, 46
+
+
+def family(prefix, files):  # the reader's four styles at its four text sizes, and the largest headings
+    return [(f"font_{prefix}{s}{z}", f, z, TEXT) for f, s in zip(files, ("r", "b", "i", "bi")) for z in SIZES] + \
+           [(f"font_{prefix}b56", files[1], 56, TEXT)]
+
+
+def literata(name, weight):
+    return os.path.join(ROOT, "fonts", name), weight
+
+
+OFL = "(SIL Open Font License 1.1, fonts/%s-OFL.txt)"
+FILES = [  # (C file, where from, [(C name, file, pixel size, code points)])
+    ("fonts.c", "Lato " + OFL % "Lato", [
+        ("font_small", LATO, 24, TEXT),
+        ("font_body", LATO, 31, TEXT),
+        ("font_read_l", LATO, 38, TEXT),
+        ("font_title", LATO, 46, TEXT),
+        ("font_clock", LATO, 210, CLOCK),
+        # the reader's bold and italics, at the four text sizes; headings also use the next sizes up
+        ("font_b24", BOLD, 24, TEXT), ("font_b31", BOLD, 31, TEXT), ("font_b38", BOLD, 38, TEXT), ("font_b46", BOLD, 46, TEXT),
+        ("font_b56", BOLD, 56, TEXT),
+        ("font_i24", ITAL, 24, TEXT), ("font_i31", ITAL, 31, TEXT), ("font_i38", ITAL, 38, TEXT), ("font_i46", ITAL, 46, TEXT),
+        ("font_bi24", BOIT, 24, TEXT), ("font_bi31", BOIT, 31, TEXT), ("font_bi38", BOIT, 38, TEXT), ("font_bi46", BOIT, 46, TEXT),
+    ]),
+    ("fonts_literata.c", "Literata " + OFL % "Literata", family("lt_", [
+        literata("Literata.ttf", 400), literata("Literata.ttf", 700),
+        literata("Literata-Italic.ttf", 400), literata("Literata-Italic.ttf", 700)])),
+    ("fonts_atkinson.c", "Atkinson Hyperlegible " + OFL % "AtkinsonHyperlegible", family("at_", [
+        os.path.join(ROOT, "fonts", f"AtkinsonHyperlegible-{n}.ttf") for n in ("Regular", "Bold", "Italic", "BoldItalic")])),
 ]
 
 
@@ -34,12 +57,26 @@ def level(v):          # 8-bit coverage -> 0..3; slightly bold-biased so thin st
     return 0 if v < 36 else 1 if v < 110 else 2 if v < 185 else 3
 
 
+def load(path, size):
+    if isinstance(path, str):
+        return ImageFont.truetype(path, size)
+    f = ImageFont.truetype(path[0], size)             # a variable font: (file, weight); its shapes for 12 pt, as those
+    f.set_variation_by_axes([12, path[1]])            # for the true size on this panel (5 to 11 pt) are very wide
+    return f
+
+
+def missing(f, ch):                                   # does it draw the "no such character" box?
+    return ch not in " \u00a0" and bytes(f.getmask(ch)) == bytes(f.getmask("\uffff")) and f.getbbox(ch) == f.getbbox("\uffff")
+
+
 def build(name, path, size, cps):
-    f = ImageFont.truetype(path, size)
-    ascent, descent = f.getmetrics()
+    main_font, lato = load(path, size), ImageFont.truetype(LATO, size)
+    base_ascent, base_descent = lato.getmetrics()
     glyphs, bits = [], bytearray()
     for cp in sorted(set(cps)):
         ch = chr(cp)
+        f = lato if missing(main_font, ch) else main_font
+        ascent = f.getmetrics()[0]
         adv = round(f.getlength(ch))
         box = f.getbbox(ch)          # relative to the drawing origin (top of ascent)
         if box[2] <= box[0] or box[3] <= box[1]:
@@ -60,29 +97,30 @@ def build(name, path, size, cps):
             bits.append(acc)
         # yoff: top of the bitmap relative to the baseline (negative = above)
         glyphs.append((cp, w, h, box[0], box[1] - ascent, adv, off))
-    return ascent, descent, glyphs, bits
+    return base_ascent, base_descent, glyphs, bits
 
 
 def main():
-    out = ['/* Generated by tools/mkfont.py from Lato (SIL Open Font License 1.1, fonts/Lato-OFL.txt). */',
-           '#include "fonts.h"', '']
     hdr = []
-    for name, path, size, cps in FONTS:
-        ascent, descent, glyphs, bits = build(name, path, size, cps)
-        assert all(g[1] < 256 and g[2] < 256 and -128 <= g[3] < 128 and -32768 <= g[4] < 32768 and g[5] < 256 for g in glyphs), name
-        out.append(f"static const uint8_t {name}_bits[{len(bits)}] = {{")
-        for i in range(0, len(bits), 24):
-            out.append("    " + ",".join(str(b) for b in bits[i:i + 24]) + ",")
-        out.append("};")
-        out.append(f"static const font_glyph_t {name}_glyphs[{len(glyphs)}] = {{")
-        for cp, w, h, xo, yo, adv, off in glyphs:
-            out.append(f"    {{0x{cp:04X},{w},{h},{xo},{yo},{adv},{off}}},")
-        out.append("};")
-        out.append(f"const font_t {name} = {{ {size}, {ascent}, {descent}, {len(glyphs)}, {name}_glyphs, {name}_bits }};")
-        out.append("")
-        hdr.append(f"extern const font_t {name};")
-        print(f"{name}: {size}px, {len(glyphs)} glyphs, {len(bits)} bytes")
-    open(os.path.join(ROOT, "main", "fonts.c"), "w", encoding="utf-8").write("\n".join(out))
+    for cfile, source, fonts in FILES:
+        out = [f'/* Generated by tools/mkfont.py from {source}. */',
+               '#include "fonts.h"', '']
+        for name, path, size, cps in fonts:
+            ascent, descent, glyphs, bits = build(name, path, size, cps)
+            assert all(g[1] < 256 and g[2] < 256 and -128 <= g[3] < 128 and -32768 <= g[4] < 32768 and g[5] < 256 for g in glyphs), name
+            out.append(f"static const uint8_t {name}_bits[{len(bits)}] = {{")
+            for i in range(0, len(bits), 24):
+                out.append("    " + ",".join(str(b) for b in bits[i:i + 24]) + ",")
+            out.append("};")
+            out.append(f"static const font_glyph_t {name}_glyphs[{len(glyphs)}] = {{")
+            for cp, w, h, xo, yo, adv, off in glyphs:
+                out.append(f"    {{0x{cp:04X},{w},{h},{xo},{yo},{adv},{off}}},")
+            out.append("};")
+            out.append(f"const font_t {name} = {{ {size}, {ascent}, {descent}, {len(glyphs)}, {name}_glyphs, {name}_bits }};")
+            out.append("")
+            hdr.append(f"extern const font_t {name};")
+            print(f"{name}: {size}px, {len(glyphs)} glyphs, {len(bits)} bytes")
+        open(os.path.join(ROOT, "main", cfile), "w", encoding="utf-8").write("\n".join(out))
     h = ['/* Generated by tools/mkfont.py */', '#pragma once', '#include <stdint.h>', '',
          'typedef struct { uint16_t cp; uint8_t w, h; int8_t xoff; int16_t yoff; uint8_t adv; uint32_t off; } font_glyph_t;',
          '/* size, ascent, descent in pixels; glyphs sorted by code point; bits: 2 bits per pixel, row-major, LSB first */',
