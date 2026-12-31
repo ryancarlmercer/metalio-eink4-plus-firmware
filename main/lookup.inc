@@ -226,6 +226,9 @@ static int dc_draw(char *line, const char *word, int x, int y, int w, int y1)
 }
 #define DB_BTN 72                                          /* a button across the bottom of a box */
 static bool s_db_more;                                     /* the box is over a page: offer to highlight */
+static bool s_db_ask;                                      /* a word typed in: offer to make a card only */
+static bool s_db_card;                                     /* it was found: "Make a card" is there */
+static const char *cd_add_word(const char *word, const char *sentence);    /* cards.inc */
 static int s_db_y;
 static void db_button(const char *lab, int y1)             /* y1: the bottom of the box */
 {
@@ -233,17 +236,30 @@ static void db_button(const char *lab, int y1)             /* y1: the bottom of 
     fb_frame(38, s_db_y, VW - 76, DB_BTN - 14, 3, L_BLACK);
     font_text_c(&font_small, VW / 2, s_db_y + 38, lab, 3);
 }
+static void db_buttons(int y1)
+{
+    if (!s_db_card) { if (s_db_more) db_button("Highlight...", y1); return; }
+    if (!s_db_more) { db_button("Make a card", y1); return; }
+    s_db_y = y1 - DB_BTN;
+    const int w = (VW - 76 - 14) / 2;
+    for (int i = 0; i < 2; i++) {
+        const int x = 38 + i * (w + 14);
+        fb_frame(x, s_db_y, w, DB_BTN - 14, 3, L_BLACK);
+        font_text_c(&font_small, x + w / 2, s_db_y + 38, i ? "Make a card" : "Highlight...", 3);
+    }
+}
 static bool db_hit(int x, int y) { return x >= 20 && x < VW - 20 && y >= s_db_y - 8 && y < s_db_y + DB_BTN; }
 /* Draws the meaning of word in a box on the page (view coordinates), in the half that doesn't hold line y. */
 static void dict_box(const char *word, int hit_y)
 {
-    const int bh = VH * 11 / 20, by = hit_y < VH / 2 ? VH - bh - 8 : 8, bx = 14, bw = VW - 28, x = bx + 24, w = bw - 48, y1 = by + bh - (s_db_more ? DB_BTN + 16 : 24);
+    const int bh = VH * 11 / 20, by = hit_y < VH / 2 ? VH - bh - 8 : 8, bx = 14, bw = VW - 28, x = bx + 24, w = bw - 48, y1 = by + bh - (s_db_more || s_db_ask ? DB_BTN + 16 : 24);
+    s_db_card = false;
     fb_rect(bx, by, bw, bh, L_WHITE);
     fb_frame(bx, by, bw, bh, 4, L_BLACK);
-    if (s_db_more) db_button("Highlight...", by + bh);
     int y = by + 48;
     FILE *f = fopen(DICT_PATH, "rb");
     if (!f) {
+        db_buttons(by + bh);
         font_text(&font_b31, x, y, word, 3, w);
         tx_wrap(&font_small, x, y + 50, w, 36, 6, "The dictionary isn't on the card yet. Copy dictionary.txt into the \"custom\" folder of the SD card.", true);
         return;
@@ -256,6 +272,7 @@ static void dict_box(const char *word, int hit_y)
         font_text(&font_b31, x, y, word, 3, w);
         font_text(&font_body, x, y + 56, "Not in the dictionary.", 3, w);
     } else {
+        s_db_card = s_db_more || s_db_ask;
         char refs[80];
         snprintf(refs, sizeof(refs), "%.*s", (int)strcspn(line, "\t"), line);
         y = dc_draw(line, key, x, y, w, y1);
@@ -266,6 +283,7 @@ static void dict_box(const char *word, int hit_y)
             r = c;
         }
     }
+    db_buttons(by + bh);
     ESP_LOGI(TAG, "dictionary: %lld ms", (esp_timer_get_time() - t0) / 1000);
     free(line); free(base);
     fclose(f);
@@ -281,12 +299,23 @@ static void dict_ask(void)
         s_kb_ok = "Save";
         if (!go || !q[0]) return;
         draw_header("Dictionary");
+        s_db_ask = true;
         dict_box(q, 0);
+        s_db_ask = false;
         draw_footer("");
         font_text_c(&font_small, SCR_W / 2, 200, "Tap or POWER: another word", 2);
         font_text_c(&font_small, SCR_W / 2, 240, "HOME: back", 2);
         show_full();
-        if (wait_event(-1).type == EV_HOME) return;
+        event_t e = wait_event(-1);
+        if (e.type == EV_TAP && s_db_card && db_hit(e.x, e.y)) {
+            const char *say = cd_add_word(q, NULL);
+            partial_prepare(0, 270, SCR_W, 60);
+            fb_rect(0, 270, SCR_W, 60, L_WHITE);
+            font_text_c(&font_body, SCR_W / 2, 310, say, 3);
+            partial_show();
+            e = wait_event(-1);
+        }
+        if (e.type == EV_HOME) return;
         w[0] = 0;
     }
 }

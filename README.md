@@ -39,6 +39,9 @@ including the dead ends, so the next person doesn't repeat them.
 | Library: folders inside `books/`; delete a book, mark it finished, start over (hold it) | working |
 | Paste an article on your phone and read it as a book | working |
 | Notes; Minesweeper | working |
+| Flashcards: Anki-style scheduling, Anki decks (.apkg) sent from a phone. **Text only: pictures and sound in a deck are not shown or played** | working |
+| Flashcards made from words you look up | tested on a PC only so far |
+| Desk display: clock, weather and your pictures | working |
 | Front light (brightness and warmth) | working |
 | USB file transfer (the SD card as a drive on your computer) and update from the SD card | working |
 | Update over Wi-Fi from the latest GitHub release | working |

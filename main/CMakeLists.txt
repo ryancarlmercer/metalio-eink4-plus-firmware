@@ -35,6 +35,7 @@ endif()
 
 idf_component_register(SRCS ${app_src}
                        INCLUDE_DIRS "."
+                       EMBED_TXTFILES "anki.js"
                        REQUIRES esp_driver_gpio esp_driver_i2c esp_driver_pcnt esp_lcd esp_driver_mcpwm esp_hal_rmt esp_hal_lcd
                                 app_update esp_partition esp_timer esp_hal_gpio esp_hw_support spi_flash esp_hal_wdt
                                 fatfs sdmmc esp_driver_sdmmc bootloader_support

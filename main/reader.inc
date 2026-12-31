@@ -1364,10 +1364,22 @@ static void app_read(const char *name)
                 turns = 0;
             }
             s_db_more = false;
-            if (c.type == EV_TAP && db_hit(c.x, c.y)) rd_choose(name, &off, &next, a, b);
+            const char *say = NULL;
+            if (c.type == EV_TAP && db_hit(c.x, c.y)) {
+                if (s_db_card && c.x >= VW / 2) {          /* a flashcard, with the sentence */
+                    char st[320];
+                    rd_sentence(a, b, st, sizeof(st));
+                    say = cd_add_word(w, st);
+                } else rd_choose(name, &off, &next, a, b);
+            }
             if (s_fatal != ESP_OK) break;
             s_mark_a = ma; s_mark_b = mb;
             rd_draw(name, off, &next);
+            if (say) {                                     /* until the page is drawn again */
+                fb_rect(0, VH - 72, VW, 72, L_WHITE);
+                fb_frame(8, VH - 68, VW - 16, 60, 3, L_BLACK);
+                font_text_c(&font_small, VW / 2, VH - 30, say, 3);
+            }
             turns += 2;
             if (s_partials_since_full >= full_every + 2) show_full();
             else if (pu_begin_all(0, 0, VW, VH)) show_partial_now();

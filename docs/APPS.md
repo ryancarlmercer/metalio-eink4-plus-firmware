@@ -7,8 +7,10 @@
 | Books | the reader: plain text and EPUB |
 | Get books | send books from your phone, or browse, search and download them from Project Gutenberg or your own OPDS catalogue, over Wi-Fi (see below) |
 | Notes | short text notes, kept as `.txt` files on the card |
+| Flashcards | Anki-style decks: a few new cards a day, and each card comes back when it is due (see below) |
 | Minesweeper | three board sizes, with squares big enough for a finger |
 | Clock | large clock, date and a month calendar |
+| Desk display | large clock, date, weather and one of your sleep pictures, upright or on its side (see below) |
 | Dashboard | Wi-Fi: current weather and a 7-day forecast |
 | Sleep pictures | see or delete your own pictures for the sleep screen (see below) |
 | Settings | change the settings below on the device; saved to `config.txt` |
@@ -204,6 +206,35 @@ first line. Tap in the text, or press VOL+/VOL−, to move the cursor. They are 
 on leaving. The X beside a note asks before deleting it. Each key takes a screen update of about 0.6 s, so for
 anything long, type it on a phone and send it with Get books > From your phone.
 
+## Flashcards
+
+A deck is studied the way Anki does it (`main/cards.inc`). A card shows its front; a tap, VOL− or POWER shows the answer, then
+you choose **Again**, **Hard**, **Good** or **Easy**. Each button says when the card would come back. VOL+ is Again, VOL− and
+POWER are Good. **Undo** takes back the last answer (so does the middle key below the screen), and **Set aside** puts a card away
+until you bring it back from the "Done for today" screen, which also offers 10 more new cards.
+
+**Pictures in a deck are not shown, and sound is not played.** Only the text of a card comes over, with "(picture)" where a
+picture was, so decks built on pictures (flags, maps, anatomy) are of little use here.
+
+**Getting decks**
+- **Anki decks (.apkg)**, such as the free ones at ankiweb.net/shared/decks: download one on your phone, open **Get books > From
+  your phone**, and choose it under Flashcards. The phone takes the cards out of it (`main/anki.js`) and sends only the text.
+  Several cards from one note, cloze deletions and both the older and newer file formats are understood. Sound, pictures and your
+  progress in Anki are not brought over; the page says how many cards have pictures or letters the reader can't show. The reader's fonts
+  cover Western European languages only.
+- **Text files** (.txt, .tsv, .csv): one card a line, the front, a tab, then the back. Send them the same way or copy them to the
+  card's `cards` folder. Anki's "Notes in Plain Text" export is this too.
+- **Words you look up** (*tested on a PC only so far*): hold a word while reading, then **Make a card** under its meaning. The front is the word and the
+  sentence it was in. They collect in the deck "My words", one card a word. The Dictionary in the reader menu has the button too.
+
+**The schedule** is Anki's classic one (SM-2) with its usual settings: 1 and 10 minutes while learning, then a day, then longer
+and longer. The day starts at 4:00. The button under the decks sets how many new cards a day each deck gives (`cards_new` in
+`config.txt`, 20 to begin with).
+
+Progress is kept in `custom/cards`, apart from the decks, so a deck can be changed or sent again without losing it. A card is
+recognised by Anki's id for it, or else by its front. A deck can be of any length, with up to 3000 cards started. **X** beside a deck
+deletes it and its progress, after asking.
+
 ## Minesweeper
 
 `main/mines.inc`, with the rules in `main/mines.h`. Easy is 7×9 squares (9 mines), Medium 8×11 (14), Hard 10×13 (25). The
@@ -215,6 +246,15 @@ a mine. POWER opens the menu. A game is kept while you use other screens, but no
 Shows the time in large digits, with the weekday, the date and a month calendar. The device sleeps between
 minutes and redraws only the time each minute (partial update), with a full refresh on the hour and when the
 date changes. The time comes from the real-time clock, which stock and the Dashboard keep set.
+
+## Desk display
+
+For a reader on a stand (`main/desk.inc`): the time in large digits, the date, the weather with four days of forecast, and one of
+your sleep pictures, another one every hour. It turns with the device, within a minute. Without pictures it shows this month's
+calendar. VOL+ / VOL−, or a tap on the picture, shows another one; POWER or a tap elsewhere goes back.
+
+The time changes every minute, and the device sleeps in between unless the front light is on. The weather is fetched as often as the
+Dashboard's (`refresh`), with the same location. Fetching it uses Wi-Fi, so for all day long keep the device on a charger.
 
 ## Dashboard
 
@@ -337,6 +377,7 @@ be set on the device.
 | `full_every` | 8 | reader page turns between full refreshes |
 | `sleep_after` | 60 | seconds without input before sleeping; 0 = never |
 | `usb_sleep` | 0 | 1 = also sleep and power off while connected to a computer |
+| `cards_new` | 20 | new flashcards a day in each deck |
 | `off_after` | 60 | minutes without input before powering off (15, 30, 60, 120, 240); 0 = never |
 | `sleep_screen` | 1 | while asleep, show the cover of the book you're reading (1), your own pictures (3), a plain "Sleeping" screen (2) or the last screen (0) |
 | `light` | 0 | front light brightness, 0–100 (0 = off) |

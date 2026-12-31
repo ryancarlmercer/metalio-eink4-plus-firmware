@@ -1,6 +1,6 @@
 /*
  * Get books > From your phone: a small web page, served by the reader on the Wi-Fi it is on, to send books,
- * notes and sleep pictures from a phone or computer. Nothing goes through the internet.
+ * notes, sleep pictures and flashcards from a phone or computer. Nothing goes through the internet.
  *
  * Wi-Fi needs the framebuffer's RAM, so nothing can be drawn while the page is up, yet the address to show is
  * known only once connected. So: connect, note the address, disconnect, draw it (with a QR code), connect again
@@ -8,7 +8,7 @@
  *
  * The address ends in a 4-digit number that is new each time. Without it the page isn't served, so others on the
  * same Wi-Fi, or a web page open on the phone, can't put files on the card. The page can only add: it can't
- * read, replace or delete anything.
+ * read or delete anything, and only a flashcard deck can be replaced.
  */
 #include "esp_http_server.h"
 #include "esp_random.h"
@@ -17,7 +17,7 @@
 #define PH_NAMES  8
 static struct {
     char code[8], names[PH_NAMES][BOOK_NAME_MAX];
-    int books, notes, pics, wrong;
+    int books, notes, pics, decks, wrong;
     volatile bool stop;
     volatile int64_t last;
 } *s_ph;
@@ -34,7 +34,9 @@ static const char s_ph_page[] =
     "<h1>Send to the reader</h1><h2>Books</h2><p>EPUB or plain text (.txt), without copy protection.</p>"
     "<input type=file id=f multiple accept='.epub,.txt,application/epub+zip,text/plain'><label class=b for=f>Choose books</label>"
     "<ul id=l aria-live=polite></ul><h2>Sleep pictures</h2><p>Shown while the reader sleeps. Tall pictures fill the screen.</p>"
-    "<input type=file id=p multiple accept='image/*'><label class=b for=p>Choose pictures</label><ul id=k aria-live=polite></ul><h2>Article</h2><p>Paste a web article, or any text, to read it as a book. It goes in the Articles folder.</p>"
+    "<input type=file id=p multiple accept='image/*'><label class=b for=p>Choose pictures</label><ul id=k aria-live=polite></ul>"
+    "<h2>Flashcards</h2><p>An Anki deck (.apkg), such as the free ones at ankiweb.net/shared/decks, or a text file. Words only: no sound or pictures. A deck sent again keeps your progress.</p>"
+    "<input type=file id=d multiple><label class=b for=d>Choose decks</label><ul id=c aria-live=polite></ul><h2>Article</h2><p>Paste a web article, or any text, to read it as a book. It goes in the Articles folder.</p>"
     "<input id=ti placeholder=Title aria-label=Title maxlength=80><textarea id=a rows=5 aria-label='Text of the article'></textarea>"
     "<button id=s>Send as a book</button><h2>Note</h2><label for=t><small>Up to 4000 characters. It appears under Notes.</small></label>"
     "<textarea id=t rows=5></textarea><button id=n>Send note</button><p id=m aria-live=polite></p>"
@@ -57,6 +59,12 @@ static const char s_ph_page[] =
     "finally{URL.revokeObjectURL(u)}}"
     "$('p').onchange=async()=>{const v=[...$('p').files];$('p').value='';for(const f of v){try{add(await pic(f),'k')}"
     "catch(e){const i=document.createElement('li');i.textContent=f.name+': this browser cannot open it';$('k').append(i)}}run()};"
+    "let J;const js=()=>J||(J=new Promise((r,x)=>{const s=document.createElement('script');s.src=B+'/anki.js';s.onload=r;s.onerror=()=>{J=0;x(new Error('failed: is the reader still waiting?'))};document.head.append(s)}));"
+    "$('d').onchange=async()=>{const v=[...$('d').files];$('d').value='';for(const f of v){"
+    "let b=f;if(/\\.(apkg|colpkg|zip)$/i.test(f.name)){const i=document.createElement('li'),s=t=>{i.textContent=f.name+': '+t};$('c').append(i);s('opening the deck');"
+    "try{await js();const d=await ankiDeck(f),k=(n,t)=>n?' '+n+(n==1?' has ':' have ')+t+' the reader cannot show.':'';b=d.text;s(d.cards+(d.cards==1?' card.':' cards.')+k(d.pictures,'pictures')+k(d.letters,'letters'))}"
+    "catch(e){s(e.message);continue}}"
+    "const o=new File([b],f.name.replace(/\\.[^.]*$/,'')+'.txt');o.art='deck=1&';add(o,'c')}run()};"
     "$('s').onclick=()=>{const t=$('a').value.trim();if(!t)return;let h=$('ti').value.trim();const d=h?h+'\\n\\n'+t:t;"
     "if(!h)h=t.split('\\n')[0].slice(0,60).trim();const f=new File([d],h+'.txt',{type:'text/plain'});f.art='art=1&';"
     "f.done=ok=>{if(ok&&$('a').value.trim()==t)$('a').value=$('ti').value=''};add(f);run()};"
@@ -107,6 +115,13 @@ static const char *ph_target(httpd_req_t *r, const char *path, int64_t size, cha
         }
         return NULL;
     }
+    if (strstr(path, "deck=1&")) {                         /* a deck may be sent again: its progress is kept apart */
+        if (!strcasecmp(file, CD_WORDS)) return "the reader keeps its own deck with this name: rename the file";
+        mkdir(CD_DIR, 0775);
+        strlcpy(name, file, BOOK_NAME_MAX);
+        snprintf(full, fulln, "%s/%s", CD_DIR, name);
+        return NULL;
+    }
     const bool art = strstr(path, "art=1") != NULL;        /* pasted text gets its own folder */
     if (art) mkdir(BOOKS_DIR "/Articles", 0775);
     snprintf(name, BOOK_NAME_MAX, "%s%s", art ? "Articles/" : "", file);
@@ -122,6 +137,12 @@ static esp_err_t ph_get(httpd_req_t *r)
         char name[BOOK_NAME_MAX], full[300];
         const char *z = strstr(p, "size="), *why = ph_target(r, p, z ? atoll(z + 5) : 0, name, full, sizeof(full));
         return ph_say(r, "200 OK", why ? why : "ok");
+    }
+    if (!strcmp(p, "/anki.js")) {                          /* opens .apkg files, on the phone */
+        extern const char anki_js[] asm("_binary_anki_js_start");
+        httpd_resp_set_type(r, "text/javascript; charset=utf-8");
+        httpd_resp_set_hdr(r, "Cache-Control", "no-store");
+        return httpd_resp_send(r, anki_js, HTTPD_RESP_USE_STRLEN);
     }
     if (*p && strcmp(p, "/")) return ph_say(r, "404 Not Found", "Nothing here.");
     httpd_resp_set_type(r, "text/html; charset=utf-8");
@@ -162,7 +183,7 @@ static esp_err_t ph_post(httpd_req_t *r)
     char name[BOOK_NAME_MAX], full[300];
     const char *why = ph_target(r, p, (int64_t)len, name, full, sizeof(full));
     if (why) { ph_say(r, "409 Conflict", why); return ESP_FAIL; }
-    const bool pic = strstr(p, "pic=1&") != NULL;
+    const bool pic = strstr(p, "pic=1&") != NULL, deck = strstr(p, "deck=1&") != NULL;
     #define PH_TMP BOOKS_DIR "/phone.part"
     /* big pieces straight to the card: FILE buffering would cut them up */
     size_t bn = 16384, have = 0;
@@ -180,6 +201,7 @@ static esp_err_t ph_post(httpd_req_t *r)
         n += g; have += g;
         if (n == (size_t)g && is_epub(name) && (g < 2 || b[0] != 'P' || b[1] != 'K')) { why = "this isn't really an EPUB"; break; }
         if (n == (size_t)g && pic && (g < 2 || (uint8_t)b[0] != 0xFF || (uint8_t)b[1] != 0xD8)) { why = "this isn't really a picture"; break; }
+        if (deck && memchr(b + have - g, 0, (size_t)g)) { why = "this isn't a text file"; break; }
         if (have < bn && n < len) continue;
         const int64_t c0 = esp_timer_get_time();
         if (write(f, b, have) != (ssize_t)have) { why = "the reader couldn't write to its SD card"; break; }
@@ -188,12 +210,14 @@ static esp_err_t ph_post(httpd_req_t *r)
     }
     if (f >= 0 && close(f) != 0 && !why) why = "the reader couldn't write to its SD card";
     free(b);
+    if (!why && deck) unlink(full);
     if (!why && rename(PH_TMP, full) != 0) why = "the reader couldn't save it";
     const long ms = (long)((esp_timer_get_time() - t0) / 1000);
     ESP_LOGI(TAG, "from phone: %u of %u bytes in %ld ms, %ld of them on the card: %s", (unsigned)n, (unsigned)len, ms, (long)(card / 1000), why ? why : "ok");
     sdlog("from phone: %u of %u bytes in %ld ms, %ld of them on the card: %s", (unsigned)n, (unsigned)len, ms, (long)(card / 1000), why ? why : "ok");
     if (why) { unlink(PH_TMP); ph_say(r, "500 Failed", why); return ESP_FAIL; }
     if (pic) { s_ph->pics++; return ph_say(r, "200 OK", "ok"); }
+    if (deck) { s_ph->decks++; return ph_say(r, "200 OK", "ok"); }
     if (s_ph->books < PH_NAMES) strlcpy(s_ph->names[s_ph->books], name, BOOK_NAME_MAX);
     s_ph->books++;
     return ph_say(r, "200 OK", "ok");
@@ -282,12 +306,13 @@ static void app_phone(void)
         if (why) font_text_c(&font_body, SCR_W / 2, 440, why, 3);
         else {
             if (s_ph->books) snprintf(s, sizeof(s), s_ph->books == 1 ? "%d book arrived:" : "%d books arrived:", s_ph->books);
-            else strlcpy(s, s_ph->notes || s_ph->pics ? "" : "Nothing was sent.", sizeof(s));
+            else strlcpy(s, s_ph->notes || s_ph->pics || s_ph->decks ? "" : "Nothing was sent.", sizeof(s));
             font_text_c(&font_title, SCR_W / 2, y, s, 3); y += 80;
             for (int i = 0; i < s_ph->books && i < PH_NAMES; i++, y += 52) font_text(&font_body, 44, y, s_ph->names[i], 3, SCR_W - 88);
             if (s_ph->books > PH_NAMES) { snprintf(s, sizeof(s), "and %d more", s_ph->books - PH_NAMES); font_text(&font_body, 44, y, s, 2, 0); y += 52; }
             y += 30;
             if (s_ph->notes) { snprintf(s, sizeof(s), s_ph->notes == 1 ? "%d note, under Notes" : "%d notes, under Notes", s_ph->notes); font_text_c(&font_body, SCR_W / 2, y, s, 3); y += 60; }
+            if (s_ph->decks) { snprintf(s, sizeof(s), s_ph->decks == 1 ? "%d deck, under Flashcards" : "%d decks, under Flashcards", s_ph->decks); font_text_c(&font_body, SCR_W / 2, y, s, 3); y += 60; }
             if (s_ph->pics) {
                 snprintf(s, sizeof(s), s_ph->pics == 1 ? "%d picture, shown while asleep" : "%d pictures, shown while asleep", s_ph->pics);
                 font_text_c(&font_body, SCR_W / 2, y, s, 3);

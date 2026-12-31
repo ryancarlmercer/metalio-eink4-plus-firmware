@@ -141,8 +141,8 @@ static int sp_state(int k, char *name, char *img, char *cov, size_t n)
     snprintf(cov, n, "%s/%s.%ld.cov", SP_CACHE, name, (long)st.st_size);
     return stat(cov, &st) ? 0 : st.st_size > 8 ? 1 : 2;
 }
-/* The screen as it looks with this picture, SP_TW x SP_TH: averaged, then dithered again. */
-static bool sp_thumb(const char *cov, int x, int y)
+/* The screen as it looks with this picture, tw x th: averaged, then dithered again. */
+static bool sp_thumb(const char *cov, int x, int y, int tw, int th)
 {
     FILE *f = fopen(cov, "rb");
     if (!f) return false;
@@ -151,24 +151,24 @@ static bool sp_thumb(const char *cov, int x, int y)
     const int w = ok ? h[4] | h[5] << 8 : 0, ht = ok ? h[6] | h[7] << 8 : 0;
     const size_t lb = (size_t)(w + 3) / 4;
     const int x0 = (SCR_W - w) / 2, y0 = (SCR_H - ht) / 2;
-    uint8_t *line = w > 0 && ht > 0 ? malloc(lb) : NULL, *cnt = calloc(SP_TW, 1);
-    int32_t *acc = calloc(SP_TW, sizeof(int32_t));          /* how much darker than white */
-    int16_t *e0 = calloc(SP_TW + 2, sizeof(int16_t)), *e1 = calloc(SP_TW + 2, sizeof(int16_t));
+    uint8_t *line = w > 0 && ht > 0 ? malloc(lb) : NULL, *cnt = calloc((size_t)tw, 1);
+    int32_t *acc = calloc((size_t)tw, sizeof(int32_t));          /* how much darker than white */
+    int16_t *e0 = calloc((size_t)tw + 2, sizeof(int16_t)), *e1 = calloc((size_t)tw + 2, sizeof(int16_t));
     if (!line || !cnt || !acc || !e0 || !e1) ok = false;
-    for (int sx = 0; ok && sx < SCR_W; sx++) cnt[sx * SP_TW / SCR_W]++;
+    for (int sx = 0; ok && sx < SCR_W; sx++) cnt[sx * tw / SCR_W]++;
     if (ok && y0 < 0) ok = fseek(f, 8 + (long)-y0 * (long)lb, SEEK_SET) == 0;
     for (int sy = 0, rows = 0; ok && sy < SCR_H; sy++) {
         if (sy % 64 == 0) hw_wdt_feed();
-        const int py = sy - y0, ty = sy * SP_TH / SCR_H;
+        const int py = sy - y0, ty = sy * th / SCR_H;
         if (py >= 0 && py < ht) {
             if (fread(line, 1, lb, f) != lb) { ok = false; break; }
-            for (int px = x0 < 0 ? -x0 : 0; px < w && x0 + px < SCR_W; px++) acc[(x0 + px) * SP_TW / SCR_W] += 255 - s_cov_lum[line[px >> 2] >> (2 * (px & 3)) & 3];
+            for (int px = x0 < 0 ? -x0 : 0; px < w && x0 + px < SCR_W; px++) acc[(x0 + px) * tw / SCR_W] += 255 - s_cov_lum[line[px >> 2] >> (2 * (px & 3)) & 3];
         }
         rows++;
-        if (sy + 1 < SCR_H && (sy + 1) * SP_TH / SCR_H == ty) continue;
+        if (sy + 1 < SCR_H && (sy + 1) * th / SCR_H == ty) continue;
         int16_t *e = e0 + 1, *n = e1 + 1;
-        memset(e1, 0, (SP_TW + 2) * sizeof(int16_t));
-        for (int i = 0; i < SP_TW; i++) {
+        memset(e1, 0, ((size_t)tw + 2) * sizeof(int16_t));
+        for (int i = 0; i < tw; i++) {
             const int v = 255 - (int)(acc[i] / (rows * cnt[i])) + e[i] / 16;
             int l = 0;
             for (int k = 1; k < 4; k++) if (abs(v - s_cov_lum[k]) < abs(v - s_cov_lum[l])) l = k;
@@ -207,7 +207,7 @@ static uint16_t sp_page(int sel, int n)                    /* draws it; the ones
         const int x = SP_X0 + k % 3 * SP_CW + 14, y = SP_Y0 + k / 3 * SP_IH + 8;
         const int st = sp_state(i, name, img, cov, sizeof(img));
         if (st == 0) todo |= (uint16_t)(1 << k);
-        if (st != 1 || !sp_thumb(cov, x, y)) {
+        if (st != 1 || !sp_thumb(cov, x, y, SP_TW, SP_TH)) {
             fb_rect(x, y, SP_TW, SP_TH, L_WHITE);
             tx_wrap(&font_small, x + 12, y + 50, SP_TW - 24, 32, 4, st == 0 ? "Getting it ready..." : "Can't be shown", true);
             if (st > 0) tx_wrap(&font_small, x + 12, y + 170, SP_TW - 24, 32, 4, name, true);

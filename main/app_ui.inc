@@ -92,7 +92,9 @@ static void draw_footer(const char *s)
 #include "settings.inc"
 #include "wifi.inc"
 #include "notes.inc"
+#include "cards.inc"
 #include "sleeppic.inc"
+#include "desk.inc"
 #include "phone.inc"
 #include "gutenberg.inc"
 #include "mines.inc"
@@ -103,8 +105,10 @@ static const struct { const char *title, *sub; } s_home[] = {
     { "Books", "Read .txt and EPUB books from the SD card" },
     { "Get books", "From your phone, or free from Project Gutenberg" },
     { "Notes", "Short texts, typed here or sent from your phone" },
+    { "Flashcards", "Anki-style decks, a few cards every day" },
     { "Minesweeper", "Find the mines without digging one up" },
     { "Clock", "Time and calendar; sleeps between minutes" },
+    { "Desk display", "Time, weather and your pictures, on a stand" },
     { "Dashboard", "Weather and 7-day forecast over Wi-Fi" },
     { "Sleep pictures", "See or delete the ones it shows while asleep" },
     { "Settings", "Front light, reader, time, weather, sleep" },
@@ -114,15 +118,15 @@ static const struct { const char *title, *sub; } s_home[] = {
 };
 #define HOME_N  ((int)(sizeof(s_home) / sizeof(s_home[0])))
 #define HOME_Y0 120
-#define HOME_IH 93
-enum { HOME_BOOKS, HOME_FREE, HOME_NOTES, HOME_MINES, HOME_CLOCK, HOME_DASH, HOME_PICS, HOME_SETTINGS, HOME_USB, HOME_SYSTEM, HOME_POWEROFF };
+#define HOME_IH 80
+enum { HOME_BOOKS, HOME_FREE, HOME_NOTES, HOME_CARDS, HOME_MINES, HOME_CLOCK, HOME_DESK, HOME_DASH, HOME_PICS, HOME_SETTINGS, HOME_USB, HOME_SYSTEM, HOME_POWEROFF };
 
 static void home_item(int i, bool sel)
 {
     const int y = HOME_Y0 + i * HOME_IH;
-    if (sel) { fb_rect(22, y + 4, SCR_W - 44, HOME_IH - 8, L_LIGHT); fb_frame(22, y + 4, SCR_W - 44, HOME_IH - 8, 3, L_BLACK); }
-    font_text(&font_title, 52, y + 47, s_home[i].title, 3, SCR_W - 100);
-    font_text(&font_small, 54, y + 77, s_home[i].sub, 2, SCR_W - 100);
+    if (sel) { fb_rect(22, y + 2, SCR_W - 44, HOME_IH - 4, L_LIGHT); fb_frame(22, y + 2, SCR_W - 44, HOME_IH - 4, 3, L_BLACK); }
+    font_text(&font_title, 52, y + 41, s_home[i].title, 3, SCR_W - 100);
+    font_text(&font_small, 54, y + 68, s_home[i].sub, 2, SCR_W - 100);
 }
 static void draw_home(int sel)
 {
@@ -689,8 +693,10 @@ void app_main(void)
         case HOME_BOOKS: app_books(); break;
         case HOME_FREE: app_gutenberg(); break;
         case HOME_NOTES: app_notes(); break;
+        case HOME_CARDS: app_cards(); break;
         case HOME_MINES: app_mines(); break;
         case HOME_CLOCK: app_clock(); break;
+        case HOME_DESK: app_desk(); break;
         case HOME_DASH: app_dashboard(); break;
         case HOME_PICS: app_sleep_pics(); break;
         case HOME_SETTINGS: app_settings(); break;

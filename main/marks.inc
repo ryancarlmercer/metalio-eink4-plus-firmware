@@ -154,6 +154,26 @@ static void hl_grow(long *a, long *b, bool para)
     *b = from + j;
     free(t);
 }
+/* the sentence around a..b, on one line; the end is left off if it is too long */
+static void rd_sentence(long a, long b, char *out, size_t n)
+{
+    const long wa = a;
+    hl_grow(&a, &b, false);
+    if (wa - a > (long)n - 60) a = wa;                     /* the word has to be in it */
+    size_t o = 0;
+    fseek(s_bf, a, SEEK_SET);
+    for (int c; a < b && o + 5 < n && (c = fgetc(s_bf)) != EOF; a++) {
+        if (c == '\n' || c == '\r' || c == '\t') c = ' ';
+        if (c == ' ' && (!o || out[o - 1] == ' ')) continue;
+        out[o++] = (char)c;
+    }
+    out[o] = 0;
+    if (a < b) {
+        while (o && ((uint8_t)out[o - 1] & 0xC0) == 0x80) o--;
+        if (o && (uint8_t)out[o - 1] >= 0xC0) o--;
+        strcpy(out + o, "...");
+    }
+}
 static void hl_edge(long *a, long *b)                      /* takes in the punctuation around the words */
 {
     char t[24];
