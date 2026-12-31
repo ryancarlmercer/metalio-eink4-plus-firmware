@@ -293,7 +293,8 @@ static const char s_cfg_template[] =
     "full_every = 8\n"
     "sleep_after = 60\n"
     "#\n"
-    "# While asleep, show the cover of the book you're reading (1), a plain \"Sleeping\" screen (2) or the last screen (0)\n"
+    "# While asleep, show the cover of the book you're reading (1),\n"
+    "# your own pictures from the sleep folder (3), a plain \"Sleeping\" screen (2) or the last screen (0)\n"
     "sleep_screen = 1\n";
 
 static void cfg_load(void)
@@ -302,6 +303,7 @@ static void cfg_load(void)
     if (sd_mount() != ESP_OK) return;
     mkdir(CUSTOM_DIR, 0775);
     FILE *f = fopen(CONFIG_PATH, "r");
+    if (!f && rename(CONFIG_PATH ".tmp", CONFIG_PATH) == 0) f = fopen(CONFIG_PATH, "r");   /* switched off while saving */
     if (!f) {
         f = fopen(CONFIG_PATH, "w");
         if (f) { fputs(s_cfg_template, f); fclose(f); ESP_LOGW(TAG, "wrote a settings template to %s", CONFIG_PATH); }
@@ -696,8 +698,13 @@ static event_t wait_event(int timeout_ms)
         const int64_t now = esp_timer_get_time();
         if (e.type != EV_NONE) { s_last_input_us = now; s_off_failed = false; sdlog("input %d (%d,%d)", e.type, e.x, e.y); return e; }
         if (now >= deadline) return (event_t){ EV_TIMER, 0, 0 };
-        /* Plugged into a computer: stay awake. Light sleep would kill the USB serial port (logs, flashing). */
-        if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000 && usb_serial_jtag_is_connected()) {
+        /* The port can look disconnected for a moment (it slept on a computer once): only 10 s without it count. */
+        static int64_t s_usb_seen = -10000000;
+        if (usb_serial_jtag_is_connected()) s_usb_seen = now;
+        /* Plugged into a computer: stay awake, as light sleep would kill the USB serial port (logs, flashing), unless
+         * usb_sleep = 1. The clock's and dashboard's timed waits always stay awake: the port would drop every minute. */
+        if (s_sleep_after_s > 0 && now - s_last_input_us > (int64_t)s_sleep_after_s * 1000000 && now - s_usb_seen < 10000000 &&
+            (deadline != INT64_MAX || !cfg_int("usb_sleep", 0))) {
             static int64_t s_usb_noted;
             if (now - s_usb_noted > 600000000) { s_usb_noted = now; ESP_LOGI(TAG, "USB host connected: not sleeping"); }
             vTaskDelay(pdMS_TO_TICKS(15));
@@ -722,7 +729,9 @@ static event_t wait_event(int timeout_ms)
             /* the sleep screen only for sleeping until input: not for the clock's or dashboard's timed sleeps */
             const bool screen = left == 0 && s_sleep_screen_on && s_sleep_screen && s_sleep_screen(true);
             const int64_t slept0 = esp_timer_get_time();
-            const wake_t w = board_sleep(max_us);
+            /* a press while a sleep picture was being made: the user is back */
+            const wake_t w = screen && s_busy_ev.type != EV_NONE ? WAKE_INPUT : board_sleep(max_us);
+            s_busy_ev.type = EV_NONE;
             if (may_off && w == WAKE_TIMER && esp_timer_get_time() - s_last_input_us >= (int64_t)s_off_after_s * 1000000 - 2000000) {
                 sdlog("idle %d min: powering off", s_off_after_s / 60);
                 battery_log();

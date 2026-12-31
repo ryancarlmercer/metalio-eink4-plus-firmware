@@ -1,6 +1,6 @@
 /*
- * Get books > From your phone: a small web page, served by the reader on the Wi-Fi it is on, to send books and
- * notes from a phone or computer. Nothing goes through the internet.
+ * Get books > From your phone: a small web page, served by the reader on the Wi-Fi it is on, to send books,
+ * notes and sleep pictures from a phone or computer. Nothing goes through the internet.
  *
  * Wi-Fi needs the framebuffer's RAM, so nothing can be drawn while the page is up, yet the address to show is
  * known only once connected. So: connect, note the address, disconnect, draw it (with a QR code), connect again
@@ -17,7 +17,7 @@
 #define PH_NAMES  8
 static struct {
     char code[8], names[PH_NAMES][BOOK_NAME_MAX];
-    int books, notes, wrong;
+    int books, notes, pics, wrong;
     volatile bool stop;
     volatile int64_t last;
 } *s_ph;
@@ -33,7 +33,8 @@ static const char s_ph_page[] =
     "li{margin:.5em 0;overflow-wrap:anywhere}small{opacity:.75}</style>"
     "<h1>Send to the reader</h1><h2>Books</h2><p>EPUB or plain text (.txt), without copy protection.</p>"
     "<input type=file id=f multiple accept='.epub,.txt,application/epub+zip,text/plain'><label class=b for=f>Choose books</label>"
-    "<ul id=l aria-live=polite></ul><h2>Article</h2><p>Paste a web article, or any text, to read it as a book. It goes in the Articles folder.</p>"
+    "<ul id=l aria-live=polite></ul><h2>Sleep pictures</h2><p>Shown while the reader sleeps. Tall pictures fill the screen.</p>"
+    "<input type=file id=p multiple accept='image/*'><label class=b for=p>Choose pictures</label><ul id=k aria-live=polite></ul><h2>Article</h2><p>Paste a web article, or any text, to read it as a book. It goes in the Articles folder.</p>"
     "<input id=ti placeholder=Title aria-label=Title maxlength=80><textarea id=a rows=5 aria-label='Text of the article'></textarea>"
     "<button id=s>Send as a book</button><h2>Note</h2><label for=t><small>Up to 4000 characters. It appears under Notes.</small></label>"
     "<textarea id=t rows=5></textarea><button id=n>Send note</button><p id=m aria-live=polite></p>"
@@ -47,8 +48,15 @@ static const char s_ph_page[] =
     "async function run(){if(busy)return;busy=1;while(q.length){const[f,s]=q.shift();s('checking');let r;"
     "try{r=await(await fetch(B+'/check?'+(f.art||'')+'size='+f.size+'&name='+nm(f.name))).text()}catch(e){r='failed: is the reader still waiting?'}"
     "r=r=='ok'?await put(f,s):r;s(r);if(f.done)f.done(r=='on the reader')}busy=0}"
-    "function add(f){const i=document.createElement('li');$('l').append(i);const s=t=>{i.textContent=f.name+': '+t};s('waiting');q.push([f,s])}"
+    "function add(f,l){const i=document.createElement('li');$(l||'l').append(i);const s=t=>{i.textContent=f.name+': '+t};s('waiting');q.push([f,s])}"
     "$('f').onchange=()=>{for(const f of $('f').files)add(f);$('f').value='';run()};"
+    "async function pic(f){const u=URL.createObjectURL(f),m=new Image();try{m.src=u;await m.decode();const W=684,H=1216,w=m.naturalWidth,h=m.naturalHeight,"
+    "a=Math.min(W/w,H/h),z=Math.max(W/w,H/h),s=z<=a*1.5?z:a,c=document.createElement('canvas');c.width=W;c.height=H;const g=c.getContext('2d');"
+    "g.fillStyle='#fff';g.fillRect(0,0,W,H);g.imageSmoothingQuality='high';g.drawImage(m,(W-w*s)/2,(H-h*s)/2,w*s,h*s);"
+    "const b=await new Promise(r=>c.toBlob(r,'image/jpeg',.9)),o=new File([b],f.name.replace(/\\.[^.]*$/,'')+'.jpg');o.art='pic=1&';return o}"
+    "finally{URL.revokeObjectURL(u)}}"
+    "$('p').onchange=async()=>{const v=[...$('p').files];$('p').value='';for(const f of v){try{add(await pic(f),'k')}"
+    "catch(e){const i=document.createElement('li');i.textContent=f.name+': this browser cannot open it';$('k').append(i)}}run()};"
     "$('s').onclick=()=>{const t=$('a').value.trim();if(!t)return;let h=$('ti').value.trim();const d=h?h+'\\n\\n'+t:t;"
     "if(!h)h=t.split('\\n')[0].slice(0,60).trim();const f=new File([d],h+'.txt',{type:'text/plain'});f.art='art=1&';"
     "f.done=ok=>{if(ok&&$('a').value.trim()==t)$('a').value=$('ti').value=''};add(f);run()};"
@@ -86,14 +94,24 @@ static const char *ph_target(httpd_req_t *r, const char *path, int64_t size, cha
     raw[strcspn(raw, "&")] = 0;
     ph_unescape(raw);
     char file[96];
-    if (!ph_book_name(raw, file, sizeof(file))) return "not a book the reader can open (EPUB or .txt)";
+    const bool pic = strstr(path, "pic=1&") != NULL;       /* a picture for the sleep screen, made to fit by the page */
+    if (!ph_file_name(raw, file, sizeof(file) - 4, pic)) return pic ? "not a picture" : "not a book the reader can open (EPUB or .txt)";
+    if (size <= 0) return "the file is empty";
+    if (esp_vfs_fat_info(SD_MOUNT, &total, &freeb) != ESP_OK || (uint64_t)size + (4 << 20) > freeb) return "not enough room on the SD card";
+    if (pic) {                                             /* phones call many pictures the same: number them */
+        mkdir(SP_DIR, 0775);
+        strlcpy(name, file, BOOK_NAME_MAX);
+        for (int k = 2; snprintf(full, fulln, "%s/%s", SP_DIR, name), stat(full, &st) == 0; k++) {
+            if (k > 999) return "too many pictures with this name";
+            snprintf(name, BOOK_NAME_MAX, "%.*s %d.jpg", (int)strlen(file) - 4, file, k);
+        }
+        return NULL;
+    }
     const bool art = strstr(path, "art=1") != NULL;        /* pasted text gets its own folder */
     if (art) mkdir(BOOKS_DIR "/Articles", 0775);
     snprintf(name, BOOK_NAME_MAX, "%s%s", art ? "Articles/" : "", file);
     snprintf(full, fulln, "%s/%s", BOOKS_DIR, name);
     if (stat(full, &st) == 0) return "already on the reader";
-    if (size <= 0) return "the file is empty";
-    if (esp_vfs_fat_info(SD_MOUNT, &total, &freeb) != ESP_OK || (uint64_t)size + (4 << 20) > freeb) return "not enough room on the SD card";
     return NULL;
 }
 static esp_err_t ph_get(httpd_req_t *r)
@@ -144,6 +162,7 @@ static esp_err_t ph_post(httpd_req_t *r)
     char name[BOOK_NAME_MAX], full[300];
     const char *why = ph_target(r, p, (int64_t)len, name, full, sizeof(full));
     if (why) { ph_say(r, "409 Conflict", why); return ESP_FAIL; }
+    const bool pic = strstr(p, "pic=1&") != NULL;
     #define PH_TMP BOOKS_DIR "/phone.part"
     /* big pieces straight to the card: FILE buffering would cut them up */
     size_t bn = 16384, have = 0;
@@ -160,6 +179,7 @@ static esp_err_t ph_post(httpd_req_t *r)
         if (g <= 0) { why = "interrupted: try again"; break; }
         n += g; have += g;
         if (n == (size_t)g && is_epub(name) && (g < 2 || b[0] != 'P' || b[1] != 'K')) { why = "this isn't really an EPUB"; break; }
+        if (n == (size_t)g && pic && (g < 2 || (uint8_t)b[0] != 0xFF || (uint8_t)b[1] != 0xD8)) { why = "this isn't really a picture"; break; }
         if (have < bn && n < len) continue;
         const int64_t c0 = esp_timer_get_time();
         if (write(f, b, have) != (ssize_t)have) { why = "the reader couldn't write to its SD card"; break; }
@@ -173,6 +193,7 @@ static esp_err_t ph_post(httpd_req_t *r)
     ESP_LOGI(TAG, "from phone: %u of %u bytes in %ld ms, %ld of them on the card: %s", (unsigned)n, (unsigned)len, ms, (long)(card / 1000), why ? why : "ok");
     sdlog("from phone: %u of %u bytes in %ld ms, %ld of them on the card: %s", (unsigned)n, (unsigned)len, ms, (long)(card / 1000), why ? why : "ok");
     if (why) { unlink(PH_TMP); ph_say(r, "500 Failed", why); return ESP_FAIL; }
+    if (pic) { s_ph->pics++; return ph_say(r, "200 OK", "ok"); }
     if (s_ph->books < PH_NAMES) strlcpy(s_ph->names[s_ph->books], name, BOOK_NAME_MAX);
     s_ph->books++;
     return ph_say(r, "200 OK", "ok");
@@ -251,17 +272,26 @@ static void app_phone(void)
     if (s_fatal == ESP_OK) {
         if (!served && !why) why = "The Wi-Fi keeps changing the address";
         char s[64];
+        if (s_ph->pics && cfg_int("sleep_screen", 1) != 3) {   /* sending one is choosing them */
+            cfg_set("sleep_screen", "3");
+            s_sleep_screen_on = true;
+            if (cfg_save() != ESP_OK) ESP_LOGE(TAG, "phone page: the settings couldn't be saved");
+        }
         draw_header("From your phone");
         int y = 200;
         if (why) font_text_c(&font_body, SCR_W / 2, 440, why, 3);
         else {
             if (s_ph->books) snprintf(s, sizeof(s), s_ph->books == 1 ? "%d book arrived:" : "%d books arrived:", s_ph->books);
-            else strlcpy(s, s_ph->notes ? "" : "Nothing was sent.", sizeof(s));
+            else strlcpy(s, s_ph->notes || s_ph->pics ? "" : "Nothing was sent.", sizeof(s));
             font_text_c(&font_title, SCR_W / 2, y, s, 3); y += 80;
             for (int i = 0; i < s_ph->books && i < PH_NAMES; i++, y += 52) font_text(&font_body, 44, y, s_ph->names[i], 3, SCR_W - 88);
             if (s_ph->books > PH_NAMES) { snprintf(s, sizeof(s), "and %d more", s_ph->books - PH_NAMES); font_text(&font_body, 44, y, s, 2, 0); y += 52; }
             y += 30;
-            if (s_ph->notes) { snprintf(s, sizeof(s), s_ph->notes == 1 ? "%d note, under Notes" : "%d notes, under Notes", s_ph->notes); font_text_c(&font_body, SCR_W / 2, y, s, 3); }
+            if (s_ph->notes) { snprintf(s, sizeof(s), s_ph->notes == 1 ? "%d note, under Notes" : "%d notes, under Notes", s_ph->notes); font_text_c(&font_body, SCR_W / 2, y, s, 3); y += 60; }
+            if (s_ph->pics) {
+                snprintf(s, sizeof(s), s_ph->pics == 1 ? "%d picture, shown while asleep" : "%d pictures, shown while asleep", s_ph->pics);
+                font_text_c(&font_body, SCR_W / 2, y, s, 3);
+            }
         }
         draw_footer("Any button: back");
         show_full();

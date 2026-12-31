@@ -10,6 +10,7 @@
 | Minesweeper | three board sizes, with squares big enough for a finger |
 | Clock | large clock, date and a month calendar |
 | Dashboard | Wi-Fi: current weather and a 7-day forecast |
+| Sleep pictures | see or delete your own pictures for the sleep screen (see below) |
 | Settings | change the settings below on the device; saved to `config.txt` |
 | Front light | in Settings (and the reader menu): brightness and warmth. Tapping the title bar of the home screen turns the light on or off |
 | USB file transfer | the SD card appears as a drive on your computer (copy books, `update.bin`, edit `config.txt`). Eject it on the computer, then press POWER |
@@ -285,10 +286,26 @@ the battery. Without a cover (a `.txt` book, or an EPUB that has none), or with 
 screen comes back about a second later. The press or touch that woke it is ignored. The Clock and the
 Dashboard wake on their own timers and keep their own screens.
 
+**Your own sleep pictures** (`main/sleeppic.inc`; `sleep_screen = 3`, or **Settings > While asleep, show > My pictures**).
+Put JPEG or PNG files in the card's `sleep` folder; every sleep shows another one, at random. Or send them with **Get books >
+From your phone**, which crops them to the screen first and switches this setting on. A picture fills the screen if that cuts
+off less than a third of it; others are shown whole on white. 684 x 1216 pixels fits exactly. The first time a picture is
+chosen it is converted to 4 greys, which delays that sleep a little (a press meanwhile wakes the device); the result is kept
+in `custom/sleep`. With no usable picture in the folder, the book's cover is shown.
+
+**Sleep pictures** on the home menu (also in Settings) shows them all as small previews, nine on a page, and converts new ones there so that the next
+sleep starts at once (about 6 seconds each). Tap one (or POWER) to see it on the whole screen; VOL+ / VOL- or a swipe goes to
+the one before or after it. **Delete picture** asks first, then removes the file from the card.
+
 The USB serial port stops working during light sleep. After any sleep longer than 2 s the firmware reconnects
 it (GPIO36 switch low for 300 ms, then high, and a USB PHY reset), so the computer sees the COM port drop and
-come back and flashing works again without a restart. The device also stays awake while a program holds the
-COM port open; Windows suspends a port nobody has open, so plugged in alone is not enough to keep it awake.
+come back and flashing works again without a restart.
+
+**Connected to a computer**, the device stays awake: no sleep screen and no automatic power-off, so flashing and
+logs keep working. With **Settings > When connected to a computer > Sleep and power off as usual** (`usb_sleep = 1`)
+it sleeps there too; wake it with a button before flashing. The Clock and the Dashboard stay awake on a computer
+either way, or the COM port would drop at every update. A plain charger never keeps it awake.
+
 The front light is switched off during sleep, and a timed wait with the light on stays awake instead.
 
 **Auto power-off.** After `off_after` minutes without a button press or touch (default 60), the sleeping
@@ -304,7 +321,7 @@ of it) to show the percent used per day and the days left at that rate.
 
 **On the device:** Settings on the home menu lists each setting with its current value. VOL+ and VOL− move,
 and POWER or a tap steps to the next value. Weather location opens a number pad for latitude and longitude.
-Done (or the left key below the screen) saves to `config.txt` on the card, keeping its comments. Everything can
+Each change applies at once and is saved to `config.txt` on the card, keeping its comments. Done (or the left key below the screen) leaves. Everything can
 be set on the device.
 
 **In `custom/config.txt` on the SD card:** written with comments on first start. Lines are `key = value`, and `#` starts a comment.
@@ -319,8 +336,9 @@ be set on the device.
 | `refresh` | 30 | minutes between Dashboard refreshes |
 | `full_every` | 8 | reader page turns between full refreshes |
 | `sleep_after` | 60 | seconds without input before sleeping; 0 = never |
+| `usb_sleep` | 0 | 1 = also sleep and power off while connected to a computer |
 | `off_after` | 60 | minutes without input before powering off (15, 30, 60, 120, 240); 0 = never |
-| `sleep_screen` | 1 | while asleep, show the cover of the book you're reading (1), a plain "Sleeping" screen (2) or the last screen (0) |
+| `sleep_screen` | 1 | while asleep, show the cover of the book you're reading (1), your own pictures (3), a plain "Sleeping" screen (2) or the last screen (0) |
 | `light` | 0 | front light brightness, 0–100 (0 = off) |
 | `light_warmth` | 50 | 0 = all cool LEDs, 100 = all warm, 50 = both fully |
 | `library` | covers | Books shows covers (`covers`) or a list (`list`) |

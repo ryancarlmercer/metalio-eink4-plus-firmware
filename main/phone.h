@@ -90,12 +90,13 @@ static void ph_unescape(char *s)                           /* %41 -> A, in place
     *o = 0;
 }
 /* A file name for the books folder, from whatever the phone calls the file: no folders, nothing FAT can't have,
- * at most n - 1 bytes with the extension kept. False if it isn't an .epub or .txt. */
-static bool ph_book_name(const char *in, char *out, size_t n)
+ * at most n - 1 bytes with the extension kept. False if it isn't an .epub or .txt
+ * (for the sleep folder: a .jpg). */
+static bool ph_file_name(const char *in, char *out, size_t n, bool pic)
 {
     for (const char *p = in; *p; p++) if (*p == '/' || *p == '\\') in = p + 1;
     const char *dot = strrchr(in, '.');
-    if (!dot || (strcasecmp(dot, ".epub") && strcasecmp(dot, ".txt"))) return false;
+    if (!dot || (pic ? strcasecmp(dot, ".jpg") : strcasecmp(dot, ".epub") && strcasecmp(dot, ".txt"))) return false;
     const size_t el = strlen(dot);
     size_t k = 0;
     for (const char *p = in; p < dot && k + el + 1 < n; p++) {

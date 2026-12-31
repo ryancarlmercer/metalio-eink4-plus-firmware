@@ -20,6 +20,16 @@
 #define COV_W 684                            /* the largest picture: full width, room for two lines below it */
 #define COV_H 1050
 static int s_cv_w = COV_W, s_cv_h = COV_H;   /* the box a picture is fitted into; changed for pictures inside books */
+static bool s_cv_fill;                       /* fill the box instead, if that cuts off less than a third of the picture */
+static void cv_fit(int sw, int sh, int *w, int *h)
+{
+    int dw = s_cv_w, dh = (int)((int64_t)sh * s_cv_w / sw);
+    const bool tall = dh > s_cv_h;
+    const int fw = (int)((int64_t)sw * s_cv_h / sh);
+    if (s_cv_fill && (tall ? dh * 2 <= s_cv_h * 3 : fw * 2 <= s_cv_w * 3)) { if (!tall) { dw = fw; dh = s_cv_h; } }
+    else if (tall) { dw = fw; dh = s_cv_h; }
+    *w = dw; *h = dh;
+}
 static const int s_cov_lum[4] = { 255, 176, 92, 0 };     /* brightness taken for the 4 levels */
 
 /* ---- resize and dither ---- */
@@ -39,8 +49,7 @@ static const char *cv_out_begin(cv_out_t *c, FILE *o, int sw, int sh)
     memset(c, 0, sizeof(*c));
     if (sw < 8 || sh < 8) return "the picture is too small";
     c->o = o; c->sw = sw; c->sh = sh;
-    c->dw = s_cv_w; c->dh = (int)((int64_t)sh * s_cv_w / sw);
-    if (c->dh > s_cv_h) { c->dh = s_cv_h; c->dw = (int)((int64_t)sw * s_cv_h / sh); }
+    cv_fit(sw, sh, &c->dw, &c->dh);
     if (c->dw < 8 || c->dh < 8) return "the picture is too long and thin";
     c->need = sh;
     c->acc = calloc(c->dw, sizeof(uint32_t));
@@ -281,8 +290,8 @@ static const char *jp_sof(jpg_t *j)
     const int pw = (j->w * j->c[0].h + j->hmax - 1) / j->hmax, ph = (j->h * j->c[0].v + j->vmax - 1) / j->vmax;
     j->bw = (pw + 7) / 8; j->bh = (ph + 7) / 8; j->stride = j->mcux * j->c[0].h;
     /* the result's width, then the smallest N that reaches it */
-    int dw = s_cv_w;
-    if ((int64_t)ph * s_cv_w / pw > s_cv_h) dw = (int)((int64_t)pw * s_cv_h / ph);
+    int dw, dh;
+    cv_fit(pw, ph, &dw, &dh);
     j->n = 1;
     while (j->n < 16 && pw * j->n / 8 < dw) j->n++;
     j->k = j->n < 8 ? j->n : 8;

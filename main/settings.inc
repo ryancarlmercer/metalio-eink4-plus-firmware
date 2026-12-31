@@ -3,6 +3,8 @@
 
 static void draw_message(const char *title, const char *l1, const char *l2);
 static void app_wifi(void);
+static int sp_count(void);                                 /* sleeppic.inc */
+static void app_sleep_pics(void);
 
 static const char *const s_tz_names[] = { "Pacific", "Mountain", "Arizona (no daylight saving)", "Central", "Eastern",
                                           "Alaska", "Hawaii", "UTC", "UK", "Central Europe", "Stock's setting" };
@@ -15,12 +17,14 @@ static const char *const s_units_names[] = { "Fahrenheit (\xC2\xB0" "F, mph)", "
 static const char *const s_units_vals[] = { "f", "c" };
 static const char *const s_sleep_names[] = { "After 1 minute", "After 2 minutes", "After 5 minutes", "After 10 minutes",
                                              "After 15 minutes", "After 30 minutes", "Never" };
-static const char *const s_slscr_names[] = { "The book's cover", "\"Sleeping\"", "The last screen" };
-static const char *const s_slscr_vals[] = { "1", "2", "0" };
+static const char *const s_slscr_names[] = { "The book's cover", "My pictures", "\"Sleeping\"", "The last screen" };
+static const char *const s_slscr_vals[] = { "1", "3", "2", "0" };
 static const char *const s_sleep_vals[] = { "60", "120", "300", "600", "900", "1800", "0" };
 static const char *const s_off_names[] = { "After 15 minutes unused", "After 30 minutes unused", "After 1 hour unused",
                                            "After 2 hours unused", "After 4 hours unused", "Never" };
 static const char *const s_off_vals[] = { "15", "30", "60", "120", "240", "0" };
+static const char *const s_usbsl_names[] = { "Stay awake", "Sleep and power off as usual" };
+static const char *const s_usbsl_vals[] = { "0", "1" };
 static const char *const s_full_names[] = { "Every 4 pages", "Every 6 pages", "Every 8 pages", "Every 10 pages",
                                             "Every 15 pages", "Every 20 pages" };
 static const char *const s_full_vals[] = { "4", "6", "8", "10", "15", "20" };
@@ -42,7 +46,9 @@ static const opt_t s_opts[] = {
     { "lat", "Weather location", NULL, 0, NULL, NULL },     /* opens the number pad */
     OPT("sleep_after", "Sleep", "60", s_sleep),
     OPT("sleep_screen", "While asleep, show", "1", s_slscr),
+    { "pictures", "Sleep pictures", NULL, 0, NULL, NULL },  /* opens their screen */
     OPT("off_after", "Power off", "60", s_off),
+    OPT("usb_sleep", "When connected to a computer", "0", s_usbsl),
     OPT("library", "Books, shown as", "covers", s_lib),
     RD_OPTS("Reader: "),                                    /* reader.inc: the same as in the reader menu */
     OPT("full_every", "Reader: full refresh", "8", s_full),
@@ -52,8 +58,8 @@ static const opt_t s_opts[] = {
 #define OPT_N   ((int)(sizeof(s_opts) / sizeof(s_opts[0])))
 #define SET_N   (OPT_N + 1)                                 /* + "Done" */
 #define SET_Y0  110
-#define SET_IH  88
-#define SET_PER 11                                          /* rows per page */
+#define SET_IH  82
+#define SET_PER 12                                          /* rows per page */
 
 static void opt_value_text(int i, char *b, size_t n)
 {
@@ -62,6 +68,11 @@ static void opt_value_text(int i, char *b, size_t n)
     if (!o->n && !strcmp(o->key, "wifi")) {
         wifi_cred_t c[1];
         if (wifi_saved(c, 1)) { strlcpy(b, c[0].ssid, n); memset(c, 0, sizeof(c)); } else strlcpy(b, "Stock's saved network", n);
+        return;
+    }
+    if (!o->n && !strcmp(o->key, "pictures")) {
+        const int k = sp_count();
+        if (k) snprintf(b, n, k == 1 ? "See or delete it (%d)" : "See or delete them (%d)", k); else strlcpy(b, "None yet", n);
         return;
     }
     if (!o->n && !strcmp(o->key, "light")) {
@@ -80,12 +91,12 @@ static void opt_value_text(int i, char *b, size_t n)
 static void set_item(int i, bool sel)
 {
     const int y = SET_Y0 + i % SET_PER * SET_IH;
-    if (sel) { fb_rect(22, y + 6, SCR_W - 44, SET_IH - 12, L_LIGHT); fb_frame(22, y + 6, SCR_W - 44, SET_IH - 12, 3, L_BLACK); }
-    if (i == OPT_N) { font_text_c(&font_title, SCR_W / 2, y + 62, "Done", 3); return; }
+    if (sel) { fb_rect(22, y + 3, SCR_W - 44, SET_IH - 6, L_LIGHT); fb_frame(22, y + 3, SCR_W - 44, SET_IH - 6, 3, L_BLACK); }
+    if (i == OPT_N) { font_text_c(&font_title, SCR_W / 2, y + 56, "Done", 3); return; }
     char v[64];
     opt_value_text(i, v, sizeof(v));
-    font_text(&font_small, 44, y + 34, s_opts[i].label, 2, SCR_W - 88);
-    font_text(&font_body, 44, y + 70, v, 3, SCR_W - 88);
+    font_text(&font_small, 44, y + 31, s_opts[i].label, 2, SCR_W - 88);
+    font_text(&font_body, 44, y + 66, v, 3, SCR_W - 88);
 }
 static void draw_settings(int sel)
 {
@@ -278,10 +289,18 @@ static void settings_apply(void)
     vcom_set(cfg_int("vcom", VCOM_MV));
 }
 
+/* Saved at each change, not on leaving: a restart, or the automatic power-off, can come on this screen. */
+static bool settings_save(void)
+{
+    settings_apply();
+    const esp_err_t err = cfg_save();
+    ESP_LOGW(TAG, "settings saved: %s", esp_err_to_name(err));
+    return err == ESP_OK;
+}
 static void app_settings(void)
 {
     int sel = 0;
-    bool changed = false, redraw = true;
+    bool unsaved = false, redraw = true;
     while (s_fatal == ESP_OK) {
         if (redraw) { draw_settings(sel); show_full(); redraw = false; }
         const event_t e = wait_event(-1);
@@ -314,12 +333,17 @@ static void app_settings(void)
         if (!o->n && !strcmp(o->key, "title")) {                          /* title: the keyboard */
             char t[KB_MAX + 1];
             if (edit_text("Home screen title", cfg_get("title", TITLE_DEFAULT), t)) cfg_set("title", *t ? t : TITLE_DEFAULT);
-            changed = true;
+            unsaved = !settings_save();
             redraw = true;
             continue;
         }
         if (!o->n && !strcmp(o->key, "wifi")) {                           /* Wi-Fi: its own screen, saves to wifi.txt */
             app_wifi();
+            redraw = true;
+            continue;
+        }
+        if (!o->n && !strcmp(o->key, "pictures")) {
+            app_sleep_pics();
             redraw = true;
             continue;
         }
@@ -330,30 +354,24 @@ static void app_settings(void)
         }
         if (!o->n) {                                                      /* location: the number pad */
             edit_location();
-            changed = true;
+            unsaved = !settings_save();
             redraw = true;
             continue;
         }
         const int k = opt_index(o);
         cfg_set(o->key, o->vals[(k + 1) % o->n]);
-        changed = true;
-        if (!strcmp(o->key, "vcom")) { settings_apply(); redraw = true; continue; }  /* seen at once, on the whole screen */
+        unsaved = !settings_save();
+        if (!strcmp(o->key, "vcom")) { redraw = true; continue; }  /* seen at once, on the whole screen */
         const bool hdr = !strcmp(o->key, "tz") || !strcmp(o->key, "clock24");        /* the header clock changes too */
-        if (hdr) settings_apply();
         const int r0 = (old < act ? old : act) % SET_PER, r1 = (old > act ? old : act) % SET_PER;
         const int y0 = hdr ? 0 : SET_Y0 + r0 * SET_IH;      /* only the rows that change: a small region needs little RAM */
         partial_prepare(0, y0, SCR_W, SET_Y0 + (r1 + 1) * SET_IH - y0);
         draw_settings(sel);
         partial_show();
     }
-    if (changed) {
-        settings_apply();
-        const esp_err_t err = cfg_save();
-        ESP_LOGW(TAG, "settings saved: %s", esp_err_to_name(err));
-        if (err != ESP_OK) {
-            draw_message("Settings", "Could not save to the SD card.", "They apply until the next restart.");
-            show_full();
-            vTaskDelay(pdMS_TO_TICKS(2500));
-        }
+    if (unsaved && !settings_save()) {
+        draw_message("Settings", "Could not save to the SD card.", "They apply until the next restart.");
+        show_full();
+        vTaskDelay(pdMS_TO_TICKS(2500));
     }
 }

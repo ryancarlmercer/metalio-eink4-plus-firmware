@@ -92,6 +92,7 @@ static void draw_footer(const char *s)
 #include "settings.inc"
 #include "wifi.inc"
 #include "notes.inc"
+#include "sleeppic.inc"
 #include "phone.inc"
 #include "gutenberg.inc"
 #include "mines.inc"
@@ -105,6 +106,7 @@ static const struct { const char *title, *sub; } s_home[] = {
     { "Minesweeper", "Find the mines without digging one up" },
     { "Clock", "Time and calendar; sleeps between minutes" },
     { "Dashboard", "Weather and 7-day forecast over Wi-Fi" },
+    { "Sleep pictures", "See or delete the ones it shows while asleep" },
     { "Settings", "Front light, reader, time, weather, sleep" },
     { "USB file transfer", "The SD card as a drive on your computer" },
     { "System", "Updates, about, and the stock firmware" },
@@ -112,15 +114,15 @@ static const struct { const char *title, *sub; } s_home[] = {
 };
 #define HOME_N  ((int)(sizeof(s_home) / sizeof(s_home[0])))
 #define HOME_Y0 120
-#define HOME_IH 102
-enum { HOME_BOOKS, HOME_FREE, HOME_NOTES, HOME_MINES, HOME_CLOCK, HOME_DASH, HOME_SETTINGS, HOME_USB, HOME_SYSTEM, HOME_POWEROFF };
+#define HOME_IH 93
+enum { HOME_BOOKS, HOME_FREE, HOME_NOTES, HOME_MINES, HOME_CLOCK, HOME_DASH, HOME_PICS, HOME_SETTINGS, HOME_USB, HOME_SYSTEM, HOME_POWEROFF };
 
 static void home_item(int i, bool sel)
 {
     const int y = HOME_Y0 + i * HOME_IH;
-    if (sel) { fb_rect(22, y + 6, SCR_W - 44, HOME_IH - 12, L_LIGHT); fb_frame(22, y + 6, SCR_W - 44, HOME_IH - 12, 3, L_BLACK); }
-    font_text(&font_title, 52, y + 54, s_home[i].title, 3, SCR_W - 100);
-    font_text(&font_small, 54, y + 86, s_home[i].sub, 2, SCR_W - 100);
+    if (sel) { fb_rect(22, y + 4, SCR_W - 44, HOME_IH - 8, L_LIGHT); fb_frame(22, y + 4, SCR_W - 44, HOME_IH - 8, 3, L_BLACK); }
+    font_text(&font_title, 52, y + 47, s_home[i].title, 3, SCR_W - 100);
+    font_text(&font_small, 54, y + 77, s_home[i].sub, 2, SCR_W - 100);
 }
 static void draw_home(int sel)
 {
@@ -457,7 +459,7 @@ static bool sleep_cover(int soc)
 {
     char name[BOOK_NAME_MAX], path[300], cov[300], t[BOOK_NAME_MAX], line[64];
     long off; bool done;
-    if (cfg_int("sleep_screen", 1) != 1 || !progress_last(name, sizeof(name), &off, &done) || !is_epub(name)) return false;
+    if ((cfg_int("sleep_screen", 1) & 1) == 0 || !progress_last(name, sizeof(name), &off, &done) || !is_epub(name)) return false;
     if (!epub_text_path(name, path, sizeof(path))) return false;
     epub_side_path(path, ".cov", cov, sizeof(cov));
     fb_fill(L_WHITE);
@@ -490,7 +492,7 @@ static bool sleep_screen(bool entering)
         const int rot = s_rot;
         s_rot = 0;                                          /* the sleep screen is always portrait */
         const battery_t b = battery_read();
-        if (!sleep_cover(b.ok ? b.soc : -1)) {
+        if (!sleep_picture() && s_fatal == ESP_OK && !sleep_cover(b.ok ? b.soc : -1)) {
             fb_fill(0);
             fb_frame(24, 24, SCR_W - 48, SCR_H - 48, 3, 3);
             font_text_c(&font_title, SCR_W / 2, 500, "Sleeping", 3);
@@ -690,6 +692,7 @@ void app_main(void)
         case HOME_MINES: app_mines(); break;
         case HOME_CLOCK: app_clock(); break;
         case HOME_DASH: app_dashboard(); break;
+        case HOME_PICS: app_sleep_pics(); break;
         case HOME_SETTINGS: app_settings(); break;
         case HOME_USB: app_usb_disk(); break;
         case HOME_SYSTEM: stock = app_system(); break;

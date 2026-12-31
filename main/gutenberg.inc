@@ -500,7 +500,7 @@ static void app_gutenberg(void)
     while (s_fatal == ESP_OK) {
         const char *mine = cfg_get("opds_url", "");
         static const char *const rows[GS_N] = { "From your phone", "Most popular", "Newest", "Random", "Categories", "Search", "My library", "My library's address" };
-        const char *subs[GS_N] = { "Send books and notes over your Wi-Fi", "Project Gutenberg's most downloaded", "Most recently added to Gutenberg", "A different selection every time",
+        const char *subs[GS_N] = { "Send books, notes and sleep pictures", "Project Gutenberg's most downloaded", "Most recently added to Gutenberg", "A different selection every time",
                                    "Adventure, mystery, science fiction, poetry...", "Find a title or author on Gutenberg",
                                    mine[0] ? "Your own OPDS catalogue (Calibre and others)" : "Set its address first (next row)",
                                    mine[0] ? mine : "For example 192.168.1.20:8080" };
