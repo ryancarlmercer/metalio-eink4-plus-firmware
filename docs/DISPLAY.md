@@ -146,8 +146,9 @@ looked identical, all past saturation.
   image cleanly, including the stock home screen.
 - **Full update** = clear + 10 image frames + neutral frames, about 1.03 s including power on/off.
 
-The framebuffer is 2 bpp in portrait (208 KB), split in two allocations. The device has no PSRAM;
-there is about 440 KB of internal RAM free at start.
+The framebuffer is 2 bpp in portrait (208 KB), split in two allocations. It is in internal RAM, where
+about 440 KB is free at start. The chip also has 16 MB of PSRAM, which this firmware doesn't turn on
+([HARDWARE.md](HARDWARE.md)).
 
 Frame drive is computed through a **byte LUT** `[frame][256]`: for each frame number, it maps a byte holding
 2 pixels' levels to the drive bits. This keeps the row callback a table lookup and makes it independent of the

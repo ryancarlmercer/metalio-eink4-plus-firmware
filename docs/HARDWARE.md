@@ -1,7 +1,21 @@
 # Metalio E-Ink4 Plus: hardware and pin map
 
-**Chip:** ESP32-S31 (RISC-V, 320 MHz), 16 MB flash, **no PSRAM**, about 440 KB internal RAM free to an app.
-USB-Serial/JTAG on the USB-C port.
+**Chip:** ESP32-S31 (RISC-V, 320 MHz), 16 MB flash, **16 MB PSRAM** in the chip, about 440 KB internal RAM free to an
+app. USB-Serial/JTAG on the USB-C port.
+
+**PSRAM:** earlier versions of these pages said there was none. That was wrong: stock's boot log reports "Found 16MB
+PSRAM device, Speed: 200MHz", and it works from our own firmware too (tested 2027-01-01). The released firmware
+doesn't turn it on. What we measured with ESP-IDF v6.1.1, on one reader:
+
+- An 8 MB write-and-read-back test gave 0 errors. Writing ran at 67 MB/s, reading at 59 MB/s, and a single read from a
+  random place took about 510 ns. So it suits big buffers, and is slow for data that is read here and there.
+- To turn it on: `CONFIG_SPIRAM=y`, with `CONFIG_SPIRAM_USE_CAPS_ALLOC=y` so that only code that asks for it with
+  `heap_caps_malloc(..., MALLOC_CAP_SPIRAM)` gets it, and `CONFIG_SPIRAM_IGNORE_NOTFOUND=y` so the firmware still starts
+  if the PSRAM doesn't (stock has failed that way: [LESSONS.md](LESSONS.md), 18).
+- It costs internal RAM. In our test build, the driver and that build's own tables took about 25 KB together, which was
+  enough to make the startup check for partial updates fail: it needs 68 KB in one piece.
+- Keep the panel's row callback, its tables and its buffers in internal RAM. With those there, the callback's
+  timing stayed inside its limit while the other core used PSRAM heavily.
 
 This map was first reconstructed from the stock firmware v2.0.81 (flash image and boot logs), before we knew
 its source was public. Nothing was probed electrically. The stock source's

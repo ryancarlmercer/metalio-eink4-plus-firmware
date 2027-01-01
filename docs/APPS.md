@@ -65,7 +65,7 @@ the line breaks of verse, pictures, and links within the book are kept; other st
 `custom/epub/titles.txt`. Copy-protected (DRM) EPUBs can't be opened. Replacing a
 book with a different file converts it again (the cache is keyed by size); delete `custom/epub/` to clear it.
 
-How it works with no PSRAM in use: the zip's central directory is read from the card entry by entry,
+How it works in internal RAM alone (the chip's 16 MB of PSRAM isn't turned on, see [HARDWARE.md](HARDWARE.md)): the zip's central directory is read from the card entry by entry,
 chapters are inflated through a 32 KB window by the ROM's `tinfl_decompress`, and the XHTML is parsed byte by
 byte as it comes out, so memory use stays near 92 KB whatever the book's size (see `main/epub.inc`). That is more than is free
 with the library open or after Wi-Fi, so the conversion borrows the framebuffer's 208 KB; the e-ink panel keeps

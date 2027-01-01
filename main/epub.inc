@@ -12,7 +12,7 @@
  * is in .pic, and the ones already seen are in .pix (pics.inc). .lnk has the links inside the book. Books converted
  * before there were pictures (no .lnk) are converted again, and their positions and bookmarks moved to match.
  *
- * This firmware runs without PSRAM, so nothing is held whole: chapters are inflated through a 32 KB window
+ * This firmware doesn't turn on the chip's PSRAM, so nothing is held whole: chapters are inflated through a 32 KB window
  * with the ROM's tinfl, and the HTML is parsed byte by byte as it comes out.
  */
 #include <ctype.h>
